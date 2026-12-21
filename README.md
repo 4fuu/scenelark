@@ -17,6 +17,8 @@ mkdir "$demo/game"
 
 The [creation script](examples/create.gd) refuses to overwrite a nonempty directory. Expect JSON with `"ok":true`, then `PLAYER_READY` from Godot running the game independently. The project contains only `project.godot`, `main.tscn` and `player.gd`.
 
+For an example of editing an existing scene, the [edit test](tests/test_edit.py) moves the player to x=137, saves the scene and checks the position in a fresh process.
+
 ## Playtest without a desktop
 
 Godot's `--headless` driver does not draw frames. For screenshots, `--render` runs Godot under Xvfb with Mesa software OpenGL. On Debian, install `xvfb`, `xauth`, `libgl1-mesa-dri` and `libglx-mesa0` alongside Godot's X11 dependencies.
@@ -36,7 +38,7 @@ The [playtest](examples/playtest.gd) injects a right-arrow event into Godot for 
 
 Use an existing empty directory or a directory containing `project.godot`. Godot resolves `res://` there. For imported assets or cross-file global classes, run `godot --headless --import` in the project first. This writes import caches and sidecar files. Scenelark never imports automatically.
 
-Save this as `inspect.gd` outside the project and run `./sclk run "$demo/game" inspect.gd`:
+Keep automation outside the project. Do not symlink it into the game: Godot can include linked scripts in exports. Save this as `inspect.gd` outside the project and run `./sclk run "$demo/game" inspect.gd`:
 
 ```gdscript
 extends SceneTree
