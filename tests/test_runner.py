@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,22 +47,44 @@ class RunnerContractTests(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.project = self.tmp / "project"
         self.project.mkdir()
+        self.result_tmp = self.tmp / "cli-tmp"
+        self.result_tmp.mkdir()
 
     def tearDown(self):
-        self._tmp.cleanup()
+        try:
+            self.assertEqual(
+                list(self.result_tmp.iterdir()), [], "CLI left temporary result directories behind"
+            )
+        finally:
+            self._tmp.cleanup()
 
-    def run_sclk(self, args, env=None, cwd=None):
+    def cli_env(self, env=None):
         full_env = os.environ.copy()
+        full_env["TMPDIR"] = str(self.result_tmp)
         if env:
             full_env.update(env)
+        return full_env
+
+    def run_sclk(self, args, env=None, cwd=None):
         return subprocess.run(
             [str(SCLK), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
-            env=full_env,
+            env=self.cli_env(env),
             cwd=cwd or REPO_ROOT,
             timeout=60,
+        )
+
+    def popen_sclk(self, args, env=None):
+        return subprocess.Popen(
+            [str(SCLK), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=self.cli_env(env),
+            cwd=REPO_ROOT,
         )
 
     def write_script(self, path, text):
@@ -85,6 +108,54 @@ class RunnerContractTests(unittest.TestCase):
             "\tresult.close()\n"
         )
 
+    def script_text(self, payload='{"ok":true}', prelude="", epilogue="\tquit(0)\n"):
+        return (
+            "extends SceneTree\n\nfunc _initialize() -> void:\n"
+            + prelude
+            + self.store_result_lines(payload)
+            + epilogue
+        )
+
+    def result_script(self, path, payload='{"ok":true}', prelude="", epilogue="\tquit(0)\n"):
+        if not isinstance(path, Path):
+            path = self.tmp / path
+        return self.write_script(path, self.script_text(payload, prelude, epilogue))
+
+    def dict_script(self, name, fields, prelude=""):
+        text = (
+            "extends SceneTree\n\nfunc _initialize() -> void:\n"
+            + prelude
+            + "\tvar res := {\n"
+            '\t\t"ok": true,\n'
+            + fields
+            + "\t}\n"
+            '\tvar result := FileAccess.open(OS.get_environment("SCLK_RESULT"), FileAccess.WRITE)\n'
+            "\tresult.store_string(JSON.stringify(res))\n"
+            "\tresult.close()\n"
+            "\tquit(0)\n"
+        )
+        return self.write_script(self.tmp / name, text)
+
+    def sleep_script(self, name, info_file, late_file, delay_ms, include_display=False):
+        fields = ["str(OS.get_process_id())"]
+        if include_display:
+            fields.append('OS.get_environment("DISPLAY")')
+        fields.append('OS.get_environment("SCLK_RESULT")')
+        expr = ' + "\\n" + '.join(fields)
+        text = (
+            "extends SceneTree\n\nfunc _initialize() -> void:\n"
+            f"\tvar info := FileAccess.open({json.dumps(str(info_file))}, FileAccess.WRITE)\n"
+            f"\tinfo.store_string({expr})\n"
+            "\tinfo.close()\n"
+            f"\tOS.delay_msec({delay_ms})\n"
+            f"\tvar late := FileAccess.open({json.dumps(str(late_file))}, FileAccess.WRITE)\n"
+            '\tlate.store_string("late")\n'
+            "\tlate.close()\n"
+            + self.store_result_lines('{"ok":true}')
+            + "\tquit(0)\n"
+        )
+        return self.write_script(self.tmp / name, text)
+
     def assert_failure(self, proc, contains=None):
         self.assertNotEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
         try:
@@ -105,6 +176,18 @@ class RunnerContractTests(unittest.TestCase):
         self.assertIsInstance(payload, dict)
         self.assertIs(payload.get("ok"), True)
         return payload
+
+    def assert_result_removed(self, result_path):
+        self.assertFalse(os.path.exists(result_path))
+        self.assertFalse(os.path.exists(os.path.dirname(result_path)))
+
+    def wait_for_file(self, path, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if Path(path).exists():
+                return True
+            time.sleep(0.02)
+        return Path(path).exists()
 
     def pid_dead(self, pid):
         try:
@@ -172,19 +255,14 @@ class RunnerContractTests(unittest.TestCase):
         self.assertIn("CHILD_STDOUT_MARKER", proc.stderr)
         self.assertIn("CHILD_STDERR_MARKER", proc.stderr)
         self.assertEqual(list(self.project.iterdir()), [])
+        self.assertEqual(list(self.result_tmp.iterdir()), [])
 
     def test_no_auto_import_or_project_mutation(self):
         project = self.manifest_project(self.project, "NoImport")
         (project / "game.gd").write_text("extends Node\nclass_name GameThing\n", encoding="utf-8")
         (project / "icon.png").write_bytes(PNG_1X1)
         before = sorted(str(path.relative_to(project)) for path in project.rglob("*"))
-        script = self.write_script(
-            self.tmp / "ok.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(0)\n",
-        )
-        proc = self.run_sclk(["run", str(project), str(script)])
+        proc = self.run_sclk(["run", str(project), str(self.result_script("ok.gd"))])
         self.assert_success(proc)
         after = sorted(str(path.relative_to(project)) for path in project.rglob("*"))
         self.assertEqual(before, after)
@@ -192,28 +270,26 @@ class RunnerContractTests(unittest.TestCase):
         self.assertFalse(any(path.name.endswith(".import") for path in project.rglob("*")))
 
     def test_result_paths_and_user_args(self):
-        script = self.write_script(
-            self.tmp / "inspect.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            '\tvar path := OS.get_environment("SCLK_RESULT")\n'
-            "\tvar res := {\n"
-            '\t\t"ok": true,\n'
-            '\t\t"path": path,\n'
-            '\t\t"existed": FileAccess.file_exists(path),\n'
-            '\t\t"project": ProjectSettings.globalize_path("res://"),\n'
-            '\t\t"args": OS.get_cmdline_user_args(),\n'
-            "\t}\n"
-            "\tvar result := FileAccess.open(path, FileAccess.WRITE)\n"
-            "\tresult.store_string(JSON.stringify(res))\n"
-            "\tresult.close()\n"
-            "\tquit(0)\n",
+        script = self.dict_script(
+            "inspect.gd",
+            prelude='\tvar path := OS.get_environment("SCLK_RESULT")\n',
+            fields=(
+                '\t\t"path": path,\n'
+                '\t\t"existed": FileAccess.file_exists(path),\n'
+                '\t\t"project": ProjectSettings.globalize_path("res://"),\n'
+                '\t\t"args": OS.get_cmdline_user_args(),\n'
+            ),
         )
         first = self.run_sclk(
             ["run", str(self.project), str(script), "--", "alpha", "--render", "", "x y"]
         )
         second = self.run_sclk(["run", str(self.project), str(script)])
+        third = self.run_sclk(
+            ["run", str(self.project), str(script)], env={"TMPDIR": str(self.project)}
+        )
         a = self.assert_success(first)
         b = self.assert_success(second)
+        c = self.assert_success(third)
         project_real = os.path.realpath(self.project)
         self.assertIs(a["existed"], False)
         self.assertIs(b["existed"], False)
@@ -221,40 +297,29 @@ class RunnerContractTests(unittest.TestCase):
         self.assertEqual(b["args"], [])
         self.assertTrue(os.path.isabs(a["path"]))
         self.assertNotEqual(a["path"], b["path"])
-        for payload in (a, b):
+        self.assertNotEqual(b["path"], c["path"])
+        for payload in (a, b, c):
             result_real = os.path.realpath(payload["path"])
             self.assertNotEqual(os.path.commonpath([result_real, project_real]), project_real)
             self.assertEqual(os.path.realpath(payload["project"]), project_real)
-
-        third = self.run_sclk(
-            ["run", str(self.project), str(script)], env={"TMPDIR": str(self.project)}
-        )
-        c = self.assert_success(third)
-        result_real = os.path.realpath(c["path"])
-        self.assertNotEqual(os.path.commonpath([result_real, project_real]), project_real)
-        self.assertIs(c["existed"], False)
+            self.assert_result_removed(payload["path"])
 
     def test_render_mode_uses_x11_mesa_opengl3_and_dummy_audio(self):
-        script = self.write_script(
-            self.tmp / "render.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            "\tawait process_frame\n"
-            "\tawait RenderingServer.frame_post_draw\n"
-            "\tvar image := get_root().get_texture().get_image()\n"
-            "\tvar res := {\n"
-            '\t\t"ok": true,\n'
-            '\t\t"display": OS.get_environment("DISPLAY"),\n'
-            '\t\t"driver": RenderingServer.get_current_rendering_driver_name(),\n'
-            '\t\t"method": RenderingServer.get_current_rendering_method(),\n'
-            '\t\t"audio": AudioServer.get_driver_name(),\n'
-            '\t\t"adapter": RenderingServer.get_video_adapter_name(),\n'
-            '\t\t"api": RenderingServer.get_video_adapter_api_version(),\n'
-            '\t\t"size": [image.get_width(), image.get_height()],\n'
-            "\t}\n"
-            '\tvar result := FileAccess.open(OS.get_environment("SCLK_RESULT"), FileAccess.WRITE)\n'
-            "\tresult.store_string(JSON.stringify(res))\n"
-            "\tresult.close()\n"
-            "\tquit(0)\n",
+        script = self.dict_script(
+            "render.gd",
+            prelude=(
+                "\tawait process_frame\n"
+                "\tawait RenderingServer.frame_post_draw\n"
+                "\tvar image := get_root().get_texture().get_image()\n"
+            ),
+            fields=(
+                '\t\t"display": OS.get_environment("DISPLAY"),\n'
+                '\t\t"driver": RenderingServer.get_current_rendering_driver_name(),\n'
+                '\t\t"method": RenderingServer.get_current_rendering_method(),\n'
+                '\t\t"audio": AudioServer.get_driver_name(),\n'
+                '\t\t"adapter": RenderingServer.get_video_adapter_name(),\n'
+                '\t\t"size": [image.get_width(), image.get_height()],\n'
+            ),
         )
         proc = self.run_sclk(["run", str(self.project), str(script), "--render"])
         payload = self.assert_success(proc)
@@ -271,12 +336,10 @@ class RunnerContractTests(unittest.TestCase):
         self.assertIn("OpenGL API", proc.stderr)
 
     def test_warnings_do_not_fail(self):
-        script = self.write_script(
-            self.tmp / "warn.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            '\tpush_warning("deliberate_warning")\n'
-            + self.store_result_lines('{"ok":true,"warned":true}')
-            + "\tquit(0)\n",
+        script = self.result_script(
+            "warn.gd",
+            '{"ok":true,"warned":true}',
+            prelude='\tpush_warning("deliberate_warning")\n',
         )
         proc = self.run_sclk(["run", str(self.project), str(script)])
         payload = self.assert_success(proc)
@@ -284,17 +347,17 @@ class RunnerContractTests(unittest.TestCase):
         self.assertIn("WARNING: deliberate_warning", proc.stderr)
 
     def test_script_output_like_errors_does_not_fail(self):
-        script = self.write_script(
-            self.tmp / "noisy.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            '\tprint("ERROR: printed by game")\n'
-            '\tprint("SCRIPT ERROR: printed by game")\n'
-            '\tprint("   at: fake (res://fake.gd:1)")\n'
-            '\tprinterr("ERROR: printed to stderr by game")\n'
-            '\tprinterr("plain stderr line")\n'
-            '\tpush_warning("real warning after fake error line")\n'
-            + self.store_result_lines('{"ok":true,"noisy":true}')
-            + "\tquit(0)\n",
+        script = self.result_script(
+            "noisy.gd",
+            '{"ok":true,"noisy":true}',
+            prelude=(
+                '\tprint("ERROR: printed by game")\n'
+                '\tprint("SCRIPT ERROR: printed by game")\n'
+                '\tprint("   at: fake (res://fake.gd:1)")\n'
+                '\tprinterr("ERROR: printed to stderr by game")\n'
+                '\tprinterr("plain stderr line")\n'
+                '\tpush_warning("real warning after fake error line")\n'
+            ),
         )
         proc = self.run_sclk(["run", str(self.project), str(script)])
         payload = self.assert_success(proc)
@@ -302,6 +365,33 @@ class RunnerContractTests(unittest.TestCase):
         self.assertIn("ERROR: printed by game", proc.stderr)
         self.assertIn("ERROR: printed to stderr by game", proc.stderr)
         self.assertIn("WARNING: real warning after fake error line", proc.stderr)
+
+    def test_engine_error_multiline_and_bounded_matching(self):
+        multiline = self.result_script(
+            "multiline.gd",
+            epilogue='\tpush_error("first line\\nsecond line\\nthird line")\n\tquit(0)\n',
+        )
+        proc = self.run_sclk(["run", str(self.project), str(multiline)])
+        self.assert_failure(proc, contains="engine error")
+        self.assertIn("first line", proc.stderr)
+
+        far = self.result_script(
+            "far.gd",
+            '{"ok":true,"far":true}',
+            prelude=(
+                '\tprinterr("ERROR: fake header without at line")\n'
+                "\tfor i in range(40):\n"
+                '\t\tprinterr("filler " + str(i))\n'
+                '\tprinterr("   at: fake (fake.gd:1)")\n'
+                '\tprinterr("ERROR: fake header before warning")\n'
+                '\tpush_warning("real warning between header and at line")\n'
+                '\tprinterr("   at: fake2 (fake.gd:2)")\n'
+            ),
+        )
+        proc = self.run_sclk(["run", str(self.project), str(far)])
+        payload = self.assert_success(proc)
+        self.assertIs(payload["far"], True)
+        self.assertIn("real warning between header and at line", proc.stderr)
 
     def test_missing_result_and_forged_stdout_success_fail(self):
         forged = self.write_script(
@@ -322,6 +412,7 @@ class RunnerContractTests(unittest.TestCase):
         )
         proc = self.run_sclk(["run", str(self.project), str(silent)])
         self.assert_failure(proc, contains="result")
+        self.assertEqual(list(self.result_tmp.iterdir()), [])
 
     def test_bad_result_files_fail(self):
         cases = [
@@ -338,12 +429,7 @@ class RunnerContractTests(unittest.TestCase):
         ]
         for name, content, needle in cases:
             with self.subTest(name=name):
-                script = self.write_script(
-                    self.tmp / f"{name}.gd",
-                    "extends SceneTree\n\nfunc _initialize() -> void:\n"
-                    + self.store_result_lines(content)
-                    + "\tquit(0)\n",
-                )
+                script = self.result_script(f"{name}.gd", content)
                 proc = self.run_sclk(["run", str(self.project), str(script)])
                 self.assert_failure(proc, contains=needle)
                 self.assertEqual(len(proc.stdout.strip().splitlines()), 1)
@@ -358,23 +444,16 @@ class RunnerContractTests(unittest.TestCase):
         )
         proc = self.run_sclk(["run", str(self.project), str(script)])
         self.assert_failure(proc, contains="UTF-8")
+        self.assertEqual(list(self.result_tmp.iterdir()), [])
 
     def test_nonzero_exit_and_post_success_errors_fail(self):
-        exit_script = self.write_script(
-            self.tmp / "exit3.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(3)\n",
-        )
+        exit_script = self.result_script("exit3.gd", epilogue="\tquit(3)\n")
         proc = self.run_sclk(["run", str(self.project), str(exit_script)])
         self.assert_failure(proc, contains="3")
 
-        push_script = self.write_script(
-            self.tmp / "push_error_after.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true}')
-            + '\tpush_error("after_success_error")\n'
-            "\tquit(0)\n",
+        push_script = self.result_script(
+            "push_error_after.gd",
+            epilogue='\tpush_error("after_success_error")\n\tquit(0)\n',
         )
         proc = self.run_sclk(["run", str(self.project), str(push_script)])
         self.assert_failure(proc, contains="engine error")
@@ -382,13 +461,8 @@ class RunnerContractTests(unittest.TestCase):
 
         runtime_script = self.write_script(
             self.tmp / "runtime_after.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\t_boom()\n"
-            "\tquit(0)\n\n"
-            "func _boom() -> void:\n"
-            "\tvar n = null\n"
-            "\tn.get_name()\n",
+            self.script_text(epilogue="\t_boom()\n\tquit(0)\n")
+            + "\nfunc _boom() -> void:\n\tvar n = null\n\tn.get_name()\n",
         )
         proc = self.run_sclk(["run", str(self.project), str(runtime_script)])
         self.assert_failure(proc, contains="engine error")
@@ -403,12 +477,7 @@ class RunnerContractTests(unittest.TestCase):
         self.assertIn("SCRIPT ERROR", proc.stderr)
 
     def test_project_validation(self):
-        ok_script = self.write_script(
-            self.tmp / "ok.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(0)\n",
-        )
+        ok_script = self.result_script("ok.gd")
         nonempty = self.tmp / "nonempty"
         nonempty.mkdir()
         (nonempty / "notes.txt").write_text("x", encoding="utf-8")
@@ -441,10 +510,7 @@ class RunnerContractTests(unittest.TestCase):
 
     def test_entry_validation_and_path_deformation(self):
         project = self.manifest_project(self.tmp / "entryproj", "Entry")
-        inside = self.write_script(
-            project / "inside.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n\tquit(0)\n",
-        )
+        inside = self.result_script(project / "inside.gd")
         proc = self.run_sclk(["run", str(project), str(inside)])
         self.assert_failure(proc, contains="outside")
 
@@ -462,67 +528,36 @@ class RunnerContractTests(unittest.TestCase):
         proc = self.run_sclk(["run", str(project), str(self.tmp)])
         self.assert_failure(proc, contains="entry")
 
-        external = self.write_script(
-            self.tmp / "external.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true,"via":"in-project link"}')
-            + "\tquit(0)\n",
-        )
+        external = self.result_script(self.tmp / "external.gd", '{"ok":true,"via":"in-project link"}')
         in_project_link = project / "link.gd"
         in_project_link.symlink_to(external)
         proc = self.run_sclk(["run", str(project), str(in_project_link)])
         self.assertEqual(self.assert_success(proc)["via"], "in-project link")
 
-        percent = self.write_script(
-            self.tmp / "a%20b.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true,"which":"percent"}')
-            + "\tquit(0)\n",
-        )
-        space = self.write_script(
-            self.tmp / "a b.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true,"which":"space"}')
-            + "\tquit(0)\n",
-        )
+        percent = self.result_script(self.tmp / "a%20b.gd", '{"ok":true,"which":"percent"}')
+        space = self.result_script(self.tmp / "a b.gd", '{"ok":true,"which":"space"}')
         proc = self.run_sclk(["run", str(project), str(percent)])
         self.assert_failure(proc, contains="changed")
         proc = self.run_sclk(["run", str(project), str(space)])
         self.assertEqual(self.assert_success(proc)["which"], "space")
 
-        trailing = self.write_script(
-            self.tmp / "trail.gd ",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true,"which":"trailing"}')
-            + "\tquit(0)\n",
-        )
+        trailing = self.result_script(self.tmp / "trail.gd ", '{"ok":true,"which":"trailing"}')
         proc = self.run_sclk(["run", str(project), str(trailing)])
         self.assert_failure(proc, contains="changed")
 
-        self.write_script(
-            self.tmp / " lead.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true,"which":"lead"}')
-            + "\tquit(0)\n",
-        )
+        self.result_script(self.tmp / " lead.gd", '{"ok":true,"which":"lead"}')
         proc = self.run_sclk(["run", str(project), " lead.gd"], cwd=self.tmp)
         self.assert_failure(proc, contains="changed")
 
     def test_project_path_with_spaces_and_percent20(self):
         project = self.manifest_project(self.tmp / "proj %20 dir", "percent")
         decoy = self.manifest_project(self.tmp / "proj   dir", "decoy")
-        script = self.write_script(
-            self.tmp / "where.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            "\tvar res := {\n"
-            '\t\t"ok": true,\n'
-            '\t\t"name": ProjectSettings.get_setting("application/config/name"),\n'
-            '\t\t"res": ProjectSettings.globalize_path("res://"),\n'
-            "\t}\n"
-            '\tvar result := FileAccess.open(OS.get_environment("SCLK_RESULT"), FileAccess.WRITE)\n'
-            "\tresult.store_string(JSON.stringify(res))\n"
-            "\tresult.close()\n"
-            "\tquit(0)\n",
+        script = self.dict_script(
+            "where.gd",
+            fields=(
+                '\t\t"name": ProjectSettings.get_setting("application/config/name"),\n'
+                '\t\t"res": ProjectSettings.globalize_path("res://"),\n'
+            ),
         )
         proc = self.run_sclk(["run", str(project), str(script)])
         payload = self.assert_success(proc)
@@ -537,12 +572,7 @@ class RunnerContractTests(unittest.TestCase):
             f"#!/bin/sh\necho used > '{marker}'\nexec '{self.godot}' \"$@\"\n",
         )
         wrapper.chmod(0o755)
-        script = self.write_script(
-            self.tmp / "ok.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(0)\n",
-        )
+        script = self.result_script("ok.gd")
         proc = self.run_sclk(
             ["run", str(self.project), str(script)], env={"GODOT_BIN": str(wrapper)}
         )
@@ -551,14 +581,13 @@ class RunnerContractTests(unittest.TestCase):
 
     def test_missing_godot_and_render_dependencies_fail(self):
         marker = self.tmp / "ran"
-        script = self.write_script(
-            self.tmp / "marker.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            f"\tvar f := FileAccess.open({json.dumps(str(marker))}, FileAccess.WRITE)\n"
-            '\tf.store_string("ran")\n'
-            "\tf.close()\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(0)\n",
+        script = self.result_script(
+            "marker.gd",
+            prelude=(
+                f"\tvar f := FileAccess.open({json.dumps(str(marker))}, FileAccess.WRITE)\n"
+                '\tf.store_string("ran")\n'
+                "\tf.close()\n"
+            ),
         )
         proc = self.run_sclk(
             ["run", str(self.project), str(script)], env={"GODOT_BIN": str(self.tmp / "no-godot")}
@@ -586,30 +615,29 @@ class RunnerContractTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertIn("xvfb exploded", proc.stderr)
 
+    def test_launch_exception_cleans_result_temp(self):
+        bad = self.write_script(self.tmp / "bad-godot", "#!/nonexistent/interpreter\n")
+        bad.chmod(0o755)
+        script = self.result_script("ok.gd")
+        proc = self.run_sclk(
+            ["run", str(self.project), str(script)], env={"GODOT_BIN": str(bad)}
+        )
+        self.assert_failure(proc, contains="failed to start Godot")
+        self.assertEqual(list(self.result_tmp.iterdir()), [])
+
     def test_timeout_kills_process_and_prevents_late_writes(self):
         pid_file = self.tmp / "pid.txt"
         late_file = self.tmp / "late.txt"
-        script = self.write_script(
-            self.tmp / "sleep.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            f"\tvar info := FileAccess.open({json.dumps(str(pid_file))}, FileAccess.WRITE)\n"
-            '\tinfo.store_string(str(OS.get_process_id()) + "\\n" + OS.get_environment("SCLK_RESULT"))\n'
-            "\tinfo.close()\n"
-            "\tOS.delay_msec(2500)\n"
-            f"\tvar late := FileAccess.open({json.dumps(str(late_file))}, FileAccess.WRITE)\n"
-            '\tlate.store_string("late")\n'
-            "\tlate.close()\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(0)\n",
-        )
+        script = self.sleep_script("sleep.gd", pid_file, late_file, 2500)
         started = time.monotonic()
         proc = self.run_sclk(["run", str(self.project), str(script), "--timeout", "1"])
         elapsed = time.monotonic() - started
         self.assert_failure(proc, contains="timed out")
         self.assertLess(elapsed, 2.2)
-        self.assertTrue(pid_file.exists())
         godot_pid, result_path = pid_file.read_text(encoding="utf-8").splitlines()
         self.assertTrue(self.wait_pid_dead(int(godot_pid)))
+        self.assert_result_removed(result_path)
+        self.assertEqual(list(self.result_tmp.iterdir()), [])
         self.assertFalse(late_file.exists())
         time.sleep(max(0.0, 2.8 - elapsed))
         self.assertFalse(late_file.exists())
@@ -618,34 +646,17 @@ class RunnerContractTests(unittest.TestCase):
     def test_render_timeout_kills_xvfb_and_godot(self):
         info_file = self.tmp / "info.txt"
         late_file = self.tmp / "late-render.txt"
-        script = self.write_script(
-            self.tmp / "render_sleep.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n"
-            f"\tvar info := FileAccess.open({json.dumps(str(info_file))}, FileAccess.WRITE)\n"
-            '\tinfo.store_string(str(OS.get_process_id()) + "\\n" + OS.get_environment("DISPLAY")'
-            ' + "\\n" + OS.get_environment("SCLK_RESULT"))\n'
-            "\tinfo.close()\n"
-            "\tOS.delay_msec(3500)\n"
-            f"\tvar late := FileAccess.open({json.dumps(str(late_file))}, FileAccess.WRITE)\n"
-            '\tlate.store_string("late")\n'
-            "\tlate.close()\n"
-            + self.store_result_lines('{"ok":true}')
-            + "\tquit(0)\n",
+        script = self.sleep_script(
+            "render_sleep.gd", info_file, late_file, 3500, include_display=True
         )
         started = time.monotonic()
-        child = subprocess.Popen(
-            [str(SCLK), "run", str(self.project), str(script), "--render", "--timeout", "2"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            cwd=REPO_ROOT,
+        child = self.popen_sclk(
+            ["run", str(self.project), str(script), "--render", "--timeout", "2"]
         )
         try:
-            deadline = started + 1.9
-            while time.monotonic() < deadline and not info_file.exists():
-                time.sleep(0.02)
-            self.assertTrue(info_file.exists(), "render script did not start before timeout")
+            self.assertTrue(
+                self.wait_for_file(info_file, 1.9), "render script did not start before timeout"
+            )
             godot_pid, display, result_path = info_file.read_text(encoding="utf-8").splitlines()
             xvfb_pids = self.xvfb_pids_for_display(display)
             self.assertTrue(xvfb_pids, f"no Xvfb found for display {display}")
@@ -663,15 +674,47 @@ class RunnerContractTests(unittest.TestCase):
         self.assertTrue(self.wait_pid_dead(int(godot_pid)), f"Godot {godot_pid} still running")
         for pid in xvfb_pids:
             self.assertTrue(self.wait_pid_dead(pid), f"Xvfb {pid} still running")
+        self.assert_result_removed(result_path)
+        self.assertEqual(list(self.result_tmp.iterdir()), [])
         time.sleep(max(0.0, 4.1 - elapsed))
         self.assertFalse(late_file.exists())
         self.assertFalse(os.path.exists(result_path))
 
+    def test_interrupt_kills_child_group_and_cleans_temp(self):
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum):
+                info_file = self.tmp / f"interrupt-info-{signum}.txt"
+                late_file = self.tmp / f"interrupt-late-{signum}.txt"
+                script = self.sleep_script(
+                    f"interrupt-{signum}.gd", info_file, late_file, 1200
+                )
+                child = self.popen_sclk(
+                    ["run", str(self.project), str(script), "--timeout", "30"]
+                )
+                try:
+                    self.assertTrue(self.wait_for_file(info_file, 5), "script did not start")
+                    marker_time = time.monotonic()
+                    godot_pid, result_path = info_file.read_text(encoding="utf-8").splitlines()
+                    child.send_signal(signum)
+                    stdout, stderr = child.communicate(timeout=10)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+                self.assertNotEqual(child.returncode, 0, f"stdout={stdout!r} stderr={stderr!r}")
+                payload = json.loads(stdout)
+                self.assertIs(payload.get("ok"), False)
+                self.assertIn("interrupted", payload["error"])
+                self.assertTrue(self.wait_pid_dead(int(godot_pid)), f"Godot {godot_pid} still running")
+                self.assert_result_removed(result_path)
+                self.assertEqual(list(self.result_tmp.iterdir()), [])
+                remaining = marker_time + 1.6 - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                self.assertFalse(late_file.exists())
+
     def test_usage_errors(self):
-        script = self.write_script(
-            self.tmp / "ok.gd",
-            "extends SceneTree\n\nfunc _initialize() -> void:\n\tquit(0)\n",
-        )
+        script = self.result_script("ok.gd")
         cases = [
             [],
             ["nope"],

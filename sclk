@@ -22,10 +22,22 @@ ERROR_DIAGNOSTICS = (
     (re.compile(r"^SCRIPT ERROR: "), re.compile(r"^(?: {3}| {10})at: .+ \(.*:\d+\)$")),
     (re.compile(r"^SHADER ERROR: "), re.compile(r"^(?: {3}| {10})at: .+ \(.*:\d+\)$")),
 )
+DIAGNOSTIC_HEADER = re.compile(r"^(ERROR|WARNING|SCRIPT ERROR|SHADER ERROR): ")
+MAX_DIAGNOSTIC_LINES = 32
 
 
 class RunnerError(Exception):
     pass
+
+
+class Interrupted(Exception):
+    def __init__(self, signum):
+        super().__init__(f"interrupted by signal {signum}")
+        self.signum = signum
+
+
+def handle_signal(signum, frame):
+    raise Interrupted(signum)
 
 
 def is_within(path, root):
@@ -142,16 +154,22 @@ def make_result_dir(project):
 
 
 def find_engine_error(stderr_text):
-    pending = []
+    pending = None
     for line in stderr_text.splitlines():
-        for header_re, at_re in ERROR_DIAGNOSTICS:
-            if header_re.match(line):
-                pending.append((line, at_re))
-                break
-        else:
-            for header, at_re in pending:
-                if at_re.match(line):
-                    return header
+        if DIAGNOSTIC_HEADER.match(line):
+            pending = None
+            for header_re, at_re in ERROR_DIAGNOSTICS:
+                if header_re.match(line):
+                    pending = (line, at_re, MAX_DIAGNOSTIC_LINES)
+                    break
+            continue
+        if pending is None:
+            continue
+        header, at_re, remaining = pending
+        if at_re.match(line):
+            return header
+        remaining -= 1
+        pending = (header, at_re, remaining) if remaining > 0 else None
     return None
 
 
@@ -198,93 +216,117 @@ def run(argv):
         cmd += ["--", *user_args]
 
     result_dir = make_result_dir(project)
-    result_path = os.path.join(result_dir, "result.json")
-    if os.path.lexists(result_path):
-        raise RunnerError("result path already exists")
-
-    env = os.environ.copy()
-    env["SCLK_RESULT"] = result_path
-    if render:
-        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
-
     try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=project,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        raise RunnerError(f"failed to start Godot: {exc}")
+        result_path = os.path.join(result_dir, "result.json")
+        if os.path.lexists(result_path):
+            raise RunnerError("result path already exists")
 
-    timed_out = False
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_group(proc)
-        out, err = proc.communicate()
-    forward_logs(out, err)
+        env = os.environ.copy()
+        env["SCLK_RESULT"] = result_path
+        if render:
+            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+            env["TMPDIR"] = result_dir
 
-    if timed_out:
-        raise RunnerError(f"timed out after {timeout:g}s")
-    if proc.returncode < 0:
-        raise RunnerError(f"Godot terminated by signal {-proc.returncode}")
-    if proc.returncode != 0:
-        raise RunnerError(f"Godot exited with status {proc.returncode}")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=project,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise RunnerError(f"failed to start Godot: {exc}")
 
-    engine_error = find_engine_error(err.decode("utf-8", errors="replace"))
-    if engine_error is not None:
-        raise RunnerError(f"engine error diagnostic: {engine_error}")
+        timed_out = False
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_group(proc)
+            out, err = proc.communicate()
+        except BaseException:
+            kill_group(proc)
+            try:
+                out, err = proc.communicate()
+            except BaseException:
+                out, err = b"", b""
+            forward_logs(out, err)
+            raise
+        forward_logs(out, err)
 
-    try:
-        with open(result_path, "rb") as handle:
-            raw = handle.read()
-    except FileNotFoundError:
-        raise RunnerError("result file was not written")
-    except OSError as exc:
-        raise RunnerError(f"cannot read result file: {exc}")
+        if timed_out:
+            raise RunnerError(f"timed out after {timeout:g}s")
+        if proc.returncode < 0:
+            raise RunnerError(f"Godot terminated by signal {-proc.returncode}")
+        if proc.returncode != 0:
+            raise RunnerError(f"Godot exited with status {proc.returncode}")
 
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise RunnerError(f"result file is not valid UTF-8: {exc}")
+        engine_error = find_engine_error(err.decode("utf-8", errors="replace"))
+        if engine_error is not None:
+            raise RunnerError(f"engine error diagnostic: {engine_error}")
 
-    def reject_constant(value):
-        raise ValueError(f"non-standard JSON constant: {value}")
+        try:
+            with open(result_path, "rb") as handle:
+                raw = handle.read()
+        except FileNotFoundError:
+            raise RunnerError("result file was not written")
+        except OSError as exc:
+            raise RunnerError(f"cannot read result file: {exc}")
 
-    try:
-        result = json.loads(text, parse_constant=reject_constant)
-    except ValueError as exc:
-        raise RunnerError(f"result file is not valid JSON: {exc}")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise RunnerError(f"result file is not valid UTF-8: {exc}")
 
-    if not isinstance(result, dict):
-        raise RunnerError("result must be a JSON object")
-    ok = result.get("ok")
-    if ok is False:
-        detail = result.get("error")
-        if isinstance(detail, str) and detail:
-            raise RunnerError(detail)
-        raise RunnerError("script reported ok:false")
-    if ok is not True:
-        raise RunnerError("result must have boolean ok:true")
+        def reject_constant(value):
+            raise ValueError(f"non-standard JSON constant: {value}")
 
-    sys.stdout.buffer.write(text.strip().encode("utf-8") + b"\n")
+        try:
+            result = json.loads(text, parse_constant=reject_constant)
+        except ValueError as exc:
+            raise RunnerError(f"result file is not valid JSON: {exc}")
+
+        if not isinstance(result, dict):
+            raise RunnerError("result must be a JSON object")
+        ok = result.get("ok")
+        if ok is False:
+            detail = result.get("error")
+            if isinstance(detail, str) and detail:
+                raise RunnerError(detail)
+            raise RunnerError("script reported ok:false")
+        if ok is not True:
+            raise RunnerError("result must have boolean ok:true")
+
+        sys.stdout.buffer.write(text.strip().encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+        return 0
+    finally:
+        shutil.rmtree(result_dir, ignore_errors=True)
+
+
+def emit_failure(error):
+    payload = json.dumps({"ok": False, "error": error})
+    sys.stdout.buffer.write(payload.encode("utf-8") + b"\n")
     sys.stdout.buffer.flush()
-    return 0
 
 
 def main():
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, handle_signal)
     try:
         return run(sys.argv[1:])
     except RunnerError as exc:
-        payload = json.dumps({"ok": False, "error": str(exc)})
-        sys.stdout.buffer.write(payload.encode("utf-8") + b"\n")
-        sys.stdout.buffer.flush()
+        emit_failure(str(exc))
         return 1
+    except Interrupted as exc:
+        emit_failure(str(exc))
+        return 128 + exc.signum
+    except KeyboardInterrupt:
+        emit_failure("interrupted")
+        return 130
 
 
 if __name__ == "__main__":
