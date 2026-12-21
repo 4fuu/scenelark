@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Scenelark PoC runner: run one external SceneTree script in one Godot process."""
+
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_TIMEOUT = 60.0
+USAGE = (
+    "usage: sclk run PROJECT EXTERNAL.gd [--render] [--timeout SECONDS] [-- args...]; "
+    "arguments after -- follow Godot CLI semantics (edge whitespace is trimmed, %20 becomes a space)"
+)
+
+ERROR_DIAGNOSTICS = (
+    (re.compile(r"^ERROR: "), re.compile(r"^ {3}at: .+ \(.*:\d+\)$")),
+    (re.compile(r"^SCRIPT ERROR: "), re.compile(r"^(?: {3}| {10})at: .+ \(.*:\d+\)$")),
+    (re.compile(r"^SHADER ERROR: "), re.compile(r"^(?: {3}| {10})at: .+ \(.*:\d+\)$")),
+)
+
+
+class RunnerError(Exception):
+    pass
+
+
+def is_within(path, root):
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def godot_would_change(path):
+    """Godot trims chars <= 32 at both ends and replaces %20 with a space in every argv entry."""
+    start, end = 0, len(path)
+    while start < end and ord(path[start]) <= 32:
+        start += 1
+    while end > start and ord(path[end - 1]) <= 32:
+        end -= 1
+    if start != 0 or end != len(path) or "%20" in path:
+        return True
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def parse_timeout(value):
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise RunnerError(f"invalid timeout: {value!r}; {USAGE}")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise RunnerError(f"timeout must be a positive number of seconds: {value!r}")
+    return seconds
+
+
+def parse_args(argv):
+    if not argv or argv[0] != "run":
+        raise RunnerError(USAGE)
+    if "--" in argv:
+        split = argv.index("--")
+        cli_args, user_args = argv[1:split], argv[split + 1:]
+    else:
+        cli_args, user_args = argv[1:], []
+    positionals = []
+    render = False
+    timeout = DEFAULT_TIMEOUT
+    index = 0
+    while index < len(cli_args):
+        arg = cli_args[index]
+        if arg == "--render":
+            render = True
+        elif arg == "--timeout":
+            index += 1
+            if index >= len(cli_args):
+                raise RunnerError(f"--timeout requires a value; {USAGE}")
+            timeout = parse_timeout(cli_args[index])
+        elif arg.startswith("--timeout="):
+            timeout = parse_timeout(arg.split("=", 1)[1])
+        elif arg.startswith("-"):
+            raise RunnerError(f"unknown option: {arg}; {USAGE}")
+        else:
+            positionals.append(arg)
+        index += 1
+    if len(positionals) != 2:
+        raise RunnerError(USAGE)
+    return positionals[0], positionals[1], render, timeout, user_args
+
+
+def resolve_project(path_arg):
+    project = os.path.realpath(path_arg)
+    if not os.path.isdir(project):
+        raise RunnerError(f"project is not a directory: {path_arg}")
+    if os.path.isfile(os.path.join(project, "project.godot")):
+        return project
+    try:
+        empty = not os.listdir(project)
+    except OSError as exc:
+        raise RunnerError(f"cannot read project directory: {exc}")
+    if not empty:
+        raise RunnerError("project directory must be empty or contain project.godot")
+    return project
+
+
+def resolve_entry(path_arg, project):
+    entry = os.path.realpath(path_arg)
+    if not os.path.isfile(entry):
+        raise RunnerError(f"entry script is not a file: {path_arg}")
+    if is_within(entry, project):
+        raise RunnerError("entry script must be outside the project")
+    if godot_would_change(path_arg) or godot_would_change(entry):
+        raise RunnerError("entry script path would be changed by Godot")
+    return entry
+
+
+def find_executable(name, hint):
+    found = shutil.which(name)
+    if not found:
+        raise RunnerError(hint)
+    return os.path.realpath(found)
+
+
+def make_result_dir(project):
+    for base in (tempfile.gettempdir(), "/var/tmp", os.path.expanduser("~")):
+        if not base:
+            continue
+        real_base = os.path.realpath(base)
+        if not os.path.isdir(real_base) or is_within(real_base, project):
+            continue
+        try:
+            return tempfile.mkdtemp(prefix="sclk-result-", dir=real_base)
+        except OSError:
+            continue
+    raise RunnerError("cannot create a result directory outside the project")
+
+
+def find_engine_error(stderr_text):
+    pending = []
+    for line in stderr_text.splitlines():
+        for header_re, at_re in ERROR_DIAGNOSTICS:
+            if header_re.match(line):
+                pending.append((line, at_re))
+                break
+        else:
+            for header, at_re in pending:
+                if at_re.match(line):
+                    return header
+    return None
+
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def forward_logs(stdout_bytes, stderr_bytes):
+    for chunk in (stdout_bytes, stderr_bytes):
+        if chunk:
+            sys.stderr.buffer.write(chunk)
+    sys.stderr.buffer.flush()
+
+
+def run(argv):
+    project_arg, entry_arg, render, timeout, user_args = parse_args(argv)
+    project = resolve_project(project_arg)
+    entry = resolve_entry(entry_arg, project)
+    godot_name = os.environ.get("GODOT_BIN") or "godot"
+    godot = find_executable(
+        godot_name, f"Godot binary not found: {godot_name} (set GODOT_BIN or add it to PATH)"
+    )
+    if render:
+        xvfb_run = find_executable("xvfb-run", "--render requires xvfb-run in PATH")
+        cmd = [
+            xvfb_run, "-a", godot,
+            "--display-driver", "x11",
+            "--rendering-method", "gl_compatibility",
+            "--rendering-driver", "opengl3",
+            "--audio-driver", "Dummy",
+        ]
+    else:
+        cmd = [godot, "--headless"]
+    cmd += ["--path", ".", "--script", entry]
+    if user_args:
+        cmd += ["--", *user_args]
+
+    result_dir = make_result_dir(project)
+    result_path = os.path.join(result_dir, "result.json")
+    if os.path.lexists(result_path):
+        raise RunnerError("result path already exists")
+
+    env = os.environ.copy()
+    env["SCLK_RESULT"] = result_path
+    if render:
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=project,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise RunnerError(f"failed to start Godot: {exc}")
+
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill_group(proc)
+        out, err = proc.communicate()
+    forward_logs(out, err)
+
+    if timed_out:
+        raise RunnerError(f"timed out after {timeout:g}s")
+    if proc.returncode < 0:
+        raise RunnerError(f"Godot terminated by signal {-proc.returncode}")
+    if proc.returncode != 0:
+        raise RunnerError(f"Godot exited with status {proc.returncode}")
+
+    engine_error = find_engine_error(err.decode("utf-8", errors="replace"))
+    if engine_error is not None:
+        raise RunnerError(f"engine error diagnostic: {engine_error}")
+
+    try:
+        with open(result_path, "rb") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        raise RunnerError("result file was not written")
+    except OSError as exc:
+        raise RunnerError(f"cannot read result file: {exc}")
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RunnerError(f"result file is not valid UTF-8: {exc}")
+
+    def reject_constant(value):
+        raise ValueError(f"non-standard JSON constant: {value}")
+
+    try:
+        result = json.loads(text, parse_constant=reject_constant)
+    except ValueError as exc:
+        raise RunnerError(f"result file is not valid JSON: {exc}")
+
+    if not isinstance(result, dict):
+        raise RunnerError("result must be a JSON object")
+    ok = result.get("ok")
+    if ok is False:
+        detail = result.get("error")
+        if isinstance(detail, str) and detail:
+            raise RunnerError(detail)
+        raise RunnerError("script reported ok:false")
+    if ok is not True:
+        raise RunnerError("result must have boolean ok:true")
+
+    sys.stdout.buffer.write(text.strip().encode("utf-8") + b"\n")
+    sys.stdout.buffer.flush()
+    return 0
+
+
+def main():
+    try:
+        return run(sys.argv[1:])
+    except RunnerError as exc:
+        payload = json.dumps({"ok": False, "error": str(exc)})
+        sys.stdout.buffer.write(payload.encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
