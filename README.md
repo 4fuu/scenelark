@@ -6,7 +6,7 @@ This is a **Linux x86-64 proof of concept**. Run only trusted projects and scrip
 
 ## Create a game
 
-From the repository root, use Python 3 and the [Godot 4.8 stable editor binary](https://github.com/godotengine/godot/releases/tag/4.8-stable). Put `godot` on `PATH` or set `GODOT_BIN` to its absolute path.
+From the repository root, use Python 3.10 or later and the [Godot 4.8 stable editor binary](https://github.com/godotengine/godot/releases/tag/4.8-stable). Put `godot` on `PATH` or set `GODOT_BIN` to its absolute path.
 
 ```sh
 demo=$(mktemp -d)
@@ -56,7 +56,9 @@ func _initialize():
     quit(0)
 ```
 
-Write one JSON object to the temporary `SCLK_RESULT` file, close it and call `quit(0)`. For an expected failure, write `{"ok":false,"error":"reason"}` instead. The CLI returns one JSON object on stdout and routes Godot logs to stderr. A missing or invalid result, nonzero exit, detected engine error or timeout (default 60 seconds) fails the command. Keep diagnostics enabled: log matching cannot detect suppressed errors.
+Write one JSON object to the temporary `SCLK_RESULT` file, close it and call `quit(0)`. For a failed check, write `{"ok":false,"error":"reason"}` instead. Keep diagnostics enabled, but report failures explicitly: log matching can miss suppressed errors and long messages without a GDScript backtrace.
+
+The CLI returns one JSON object on stdout and routes Godot logs to stderr. A missing or invalid result, nonzero exit, detected engine error or timeout fails the command. The timeout defaults to 60 seconds and accepts positive values up to 86,400 seconds.
 
 Read arguments after `--` with `OS.get_cmdline_user_args()`. Godot trims surrounding whitespace and converts `%20` to spaces. Save persistent outputs outside both the game and the temporary result directory, which the CLI removes on exit.
 
