@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,7 @@ CREATE = REPO_ROOT / "examples" / "create.gd"
 PLAYTEST = REPO_ROOT / "examples" / "playtest.gd"
 
 BODY_RGB = (255, 90, 54)
+BODY_BYTES = bytes(BODY_RGB)
 EXPECTED_START = (100.0, 180.0)
 EXPECTED_END = (160.0, 180.0)
 EXPECTED_BODY_PIXELS = 320
@@ -33,11 +35,24 @@ def find_godot():
 def load_png(path):
     with Image.open(path) as image:
         image.load()
-        return image.format, image.size, list(image.convert("RGB").getdata())
+        return image.format, image.size, image.convert("RGB").tobytes()
 
 
-def body_stats(width, data):
-    coords = [(index % width, index // width) for index, pixel in enumerate(data) if pixel == BODY_RGB]
+def pixel_at(raw, width, x, y):
+    offset = (y * width + x) * 3
+    return raw[offset : offset + 3]
+
+
+def body_stats(width, raw):
+    coords = []
+    for offset in range(0, len(raw), 3):
+        if (
+            raw[offset] == BODY_RGB[0]
+            and raw[offset + 1] == BODY_RGB[1]
+            and raw[offset + 2] == BODY_RGB[2]
+        ):
+            pixel = offset // 3
+            coords.append((pixel % width, pixel // width))
     count = len(coords)
     if count == 0:
         return coords, None
@@ -282,32 +297,36 @@ class PlaytestExampleTests(unittest.TestCase):
 
         before_data = loaded["right_before"][0]
         after_data = loaded["right_after"][0]
-        old_mask = {
-            (index % VIEWPORT[0], index // VIEWPORT[0])
-            for index, (pixel, bg_pixel) in enumerate(zip(before_data, bg_data))
-            if pixel != bg_pixel
-        }
+        old_mask = set()
+        for pixel in range(VIEWPORT[0] * VIEWPORT[1]):
+            x, y = pixel % VIEWPORT[0], pixel // VIEWPORT[0]
+            if pixel_at(before_data, VIEWPORT[0], x, y) != pixel_at(bg_data, VIEWPORT[0], x, y):
+                old_mask.add((x, y))
         self.assertTrue(old_mask, "player sprite is not visible against the background")
         body_coords = set(loaded["right_before"][1])
         self.assertTrue(body_coords.issubset(old_mask))
         for x, y in old_mask:
-            index = y * VIEWPORT[0] + x
             self.assertEqual(
-                after_data[index], bg_data[index], f"old sprite pixel {(x, y)} did not restore background"
+                pixel_at(after_data, VIEWPORT[0], x, y),
+                pixel_at(bg_data, VIEWPORT[0], x, y),
+                f"old sprite pixel {(x, y)} did not restore background",
             )
         for x, y in body_coords:
-            self.assertNotEqual(after_data[y * VIEWPORT[0] + x], BODY_RGB)
+            self.assertNotEqual(pixel_at(after_data, VIEWPORT[0], x, y), BODY_BYTES)
 
         shift = int(EXPECTED_END[0] - EXPECTED_START[0])
         shifted_mask = {(x + shift, y) for x, y in old_mask}
-        new_mask = {
-            (index % VIEWPORT[0], index // VIEWPORT[0])
-            for index, (pixel, bg_pixel) in enumerate(zip(after_data, bg_data))
-            if pixel != bg_pixel
-        }
+        new_mask = set()
+        for pixel in range(VIEWPORT[0] * VIEWPORT[1]):
+            x, y = pixel % VIEWPORT[0], pixel // VIEWPORT[0]
+            if pixel_at(after_data, VIEWPORT[0], x, y) != pixel_at(bg_data, VIEWPORT[0], x, y):
+                new_mask.add((x, y))
         self.assertEqual(new_mask, shifted_mask)
         for x, y in old_mask:
-            self.assertEqual(after_data[y * VIEWPORT[0] + x + shift], before_data[y * VIEWPORT[0] + x])
+            self.assertEqual(
+                pixel_at(after_data, VIEWPORT[0], x + shift, y),
+                pixel_at(before_data, VIEWPORT[0], x, y),
+            )
 
     def test_disabled_diagnostics_is_rejected(self):
         project = self.copy_project("nodered")
@@ -366,7 +385,7 @@ class PlaytestExampleTests(unittest.TestCase):
         cli_inside = self.run_sclk(
             ["run", str(self.project), str(PLAYTEST), "--", str(inside), "right"]
         )
-        self.assert_cli_failure(cli_inside, contains="outside the project")
+        self.assert_cli_failure(cli_inside, contains="inside the project")
         self.assertFalse(inside.exists())
 
         link = self.tmp / "link-to-project"
@@ -388,6 +407,61 @@ class PlaytestExampleTests(unittest.TestCase):
         )
         self.assert_cli_failure(cli_mode, contains="right or idle")
         self.assertFalse(fresh.exists())
+
+        leak_result = self.project / "leak.json"
+        direct_leak = subprocess.run(
+            [
+                self.godot,
+                "--headless",
+                "--path",
+                str(self.project),
+                "--script",
+                str(PLAYTEST),
+                "--",
+                str(self.tmp / "fresh-leak"),
+                "right",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self.cli_env({"SCLK_RESULT": "res://leak.json"}),
+            cwd=self.project,
+            timeout=60,
+        )
+        self.assertNotEqual(direct_leak.returncode, 0)
+        self.assertFalse(leak_result.exists())
+
+    def test_headless_without_render_fails_fast_without_creating_output(self):
+        out_dir = self.tmp / "headless-out"
+        started = time.monotonic()
+        proc = self.run_sclk(
+            ["run", str(self.project), str(PLAYTEST), "--timeout", "2", "--", str(out_dir), "right"]
+        )
+        elapsed = time.monotonic() - started
+        payload = self.assert_cli_failure(proc, contains="--render")
+        self.assertNotIn("timed out", payload["error"])
+        self.assertLess(elapsed, 2.0)
+        self.assertFalse(out_dir.exists())
+
+    def test_output_path_must_be_linux_absolute_and_resolve_safely(self):
+        for bad_path in ("res://out", "user://out"):
+            with self.subTest(path=bad_path):
+                proc = self.run_sclk(
+                    ["run", str(self.project), str(PLAYTEST), "--", bad_path, "right"]
+                )
+                self.assert_cli_failure(proc, contains="Linux")
+        self.assertFalse((self.project / "out").exists())
+
+        guard = self.copy_project("guard")
+        (guard / "nested").mkdir()
+        deep = self.tmp / "deep-link"
+        deep.symlink_to(guard / "nested", target_is_directory=True)
+        combined = deep / ".." / "out"
+        proc = self.run_sclk(
+            ["run", str(guard), str(PLAYTEST), "--", str(combined), "right"]
+        )
+        self.assert_cli_failure(proc, contains="inside the project")
+        self.assertFalse((guard / "out").exists())
 
     def test_disabled_movement_fails_right_playtest(self):
         project = self.copy_project("no-move")

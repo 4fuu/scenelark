@@ -49,9 +49,12 @@ func _playtest() -> Dictionary:
 	var mode := args[1]
 	if mode != "right" and mode != "idle":
 		return _failure("mode must be right or idle: " + mode)
-	var output_error := _validate_output_dir(output_dir, project_dir)
-	if not output_error.is_empty():
-		return _failure(output_error)
+	var output_check := _validate_output_dir(output_dir, project_dir)
+	if not output_check["error"].is_empty():
+		return _failure(output_check["error"])
+	if DisplayServer.get_name() == "headless":
+		return _failure("playtest requires rendering; rerun with --render")
+	var output_path: String = output_check["path"]
 	var main_scene_path := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if main_scene_path.is_empty():
 		return _failure("application/run/main_scene is not configured")
@@ -75,7 +78,7 @@ func _playtest() -> Dictionary:
 	var viewport_size := _configured_viewport_size()
 	if viewport_size != VIEWPORT_SIZE:
 		return _failure("configured viewport is %s, expected %s" % [viewport_size, VIEWPORT_SIZE])
-	var make_error := DirAccess.make_dir_absolute(output_dir)
+	var make_error := DirAccess.make_dir_absolute(output_path)
 	if make_error != OK:
 		return _failure("cannot create output directory %s: %s" % [output_dir, error_string(make_error)])
 	var initial_position := player.position
@@ -84,7 +87,7 @@ func _playtest() -> Dictionary:
 		return _failure("cannot capture before image from root viewport")
 	if before_image.get_size() != VIEWPORT_SIZE:
 		return _failure("before image size %s does not match viewport %s" % [before_image.get_size(), VIEWPORT_SIZE])
-	var before_error := _save_png(before_image, output_dir.path_join("before.png"))
+	var before_error := _save_png(before_image, output_path.path_join("before.png"))
 	if not before_error.is_empty():
 		return _failure(before_error)
 	var before_stats := _body_stats(before_image)
@@ -118,7 +121,7 @@ func _playtest() -> Dictionary:
 		return _failure("cannot capture after image from root viewport")
 	if after_image.get_size() != VIEWPORT_SIZE:
 		return _failure("after image size %s does not match viewport %s" % [after_image.get_size(), VIEWPORT_SIZE])
-	var after_error := _save_png(after_image, output_dir.path_join("after.png"))
+	var after_error := _save_png(after_image, output_path.path_join("after.png"))
 	if not after_error.is_empty():
 		return _failure(after_error)
 	var after_stats := _body_stats(after_image)
@@ -278,56 +281,80 @@ func _save_png(image: Image, path: String) -> String:
 	return ""
 
 
-func _validate_output_dir(output_dir: String, project_dir: String) -> String:
-	if not output_dir.is_absolute_path():
-		return "output directory must be absolute: " + output_dir
-	var normalized := output_dir.simplify_path()
-	if normalized == project_dir or normalized.begins_with(project_dir + "/"):
-		return "output directory must be outside the project: " + output_dir
-	if FileAccess.file_exists(normalized) or DirAccess.dir_exists_absolute(normalized):
-		return "output directory must not exist yet: " + output_dir
-	var parent := normalized.get_base_dir()
-	if not DirAccess.dir_exists_absolute(parent):
-		return "output directory parent does not exist: " + parent
-	var real_parent := _resolve_links(parent)
-	var real_project := _resolve_links(project_dir)
-	var target := real_parent.path_join(normalized.get_file())
-	if target == real_project or target.begins_with(real_project + "/"):
-		return "output directory resolves inside the project: " + output_dir
-	if FileAccess.file_exists(target) or DirAccess.dir_exists_absolute(target):
-		return "output directory already exists: " + output_dir
-	return ""
+func _validate_output_dir(output_dir: String, project_dir: String) -> Dictionary:
+	if not output_dir.begins_with("/"):
+		return {"error": "output directory must be an absolute Linux path: " + output_dir, "path": ""}
+	if FileAccess.file_exists(output_dir) or DirAccess.dir_exists_absolute(output_dir):
+		return {"error": "output directory must not exist yet: " + output_dir, "path": ""}
+	var trimmed := output_dir
+	while trimmed.length() > 1 and trimmed.ends_with("/"):
+		trimmed = trimmed.left(trimmed.length() - 1)
+	var name := trimmed.get_file()
+	if name.is_empty() or name == "." or name == "..":
+		return {"error": "output directory must name a new directory: " + output_dir, "path": ""}
+	var parent_raw := trimmed.get_base_dir()
+	if not DirAccess.dir_exists_absolute(parent_raw):
+		return {"error": "output directory parent does not exist: " + parent_raw, "path": ""}
+	var resolved_parent := _resolve_links(parent_raw)
+	var resolved_project := _resolve_links(project_dir)
+	var target := resolved_parent.path_join(name)
+	if target == resolved_project or target.begins_with(resolved_project + "/"):
+		return {"error": "output directory resolves inside the project: " + output_dir, "path": ""}
+	var parent_dir := DirAccess.open(resolved_parent)
+	if (
+		FileAccess.file_exists(target)
+		or DirAccess.dir_exists_absolute(target)
+		or (parent_dir != null and parent_dir.is_link(name))
+	):
+		return {"error": "output directory must not exist yet: " + output_dir, "path": ""}
+	return {"error": "", "path": target}
 
 
 func _resolve_links(path: String, depth: int = 0) -> String:
-	if depth > 32:
+	if depth > 32 or not path.begins_with("/"):
 		return path
 	var current := "/"
-	for part in path.simplify_path().split("/", false):
-		var candidate := current.path_join(part)
+	for part in path.split("/", false):
+		if part.is_empty() or part == ".":
+			continue
+		if part == "..":
+			if current != "/":
+				current = current.get_base_dir()
+			continue
 		var parent := DirAccess.open(current)
 		if parent != null and parent.is_link(part):
 			var target := parent.read_link(part)
-			var joined := target if target.is_absolute_path() else current.path_join(target)
+			var joined := target if target.begins_with("/") else current.path_join(target)
 			current = _resolve_links(joined, depth + 1)
 		else:
-			current = candidate
+			current = current.path_join(part)
 	return current
 
 
 func _validate_result_path(path: String) -> String:
 	if path.is_empty():
 		return "SCLK_RESULT is not set"
-	if not path.is_absolute_path():
-		return "SCLK_RESULT must be an absolute path: " + path
-	var normalized := path.simplify_path()
-	var project_dir := _normalized_project_dir()
-	if normalized == project_dir or normalized.begins_with(project_dir + "/"):
-		return "SCLK_RESULT must be outside the project directory: " + path
+	if not path.begins_with("/"):
+		return "SCLK_RESULT must be an absolute Linux path: " + path
 	if FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path):
 		return "SCLK_RESULT must not exist yet: " + path
-	if not DirAccess.dir_exists_absolute(path.get_base_dir()):
-		return "SCLK_RESULT parent directory does not exist: " + path.get_base_dir()
+	var trimmed := path
+	while trimmed.length() > 1 and trimmed.ends_with("/"):
+		trimmed = trimmed.left(trimmed.length() - 1)
+	var name := trimmed.get_file()
+	if name.is_empty() or name == "." or name == "..":
+		return "SCLK_RESULT must name a new file: " + path
+	var parent_raw := trimmed.get_base_dir()
+	if not DirAccess.dir_exists_absolute(parent_raw):
+		return "SCLK_RESULT parent directory does not exist: " + parent_raw
+	var resolved_parent := _resolve_links(parent_raw)
+	var resolved_project := _resolve_links(_normalized_project_dir())
+	var target := resolved_parent.path_join(name)
+	if target == resolved_project or target.begins_with(resolved_project + "/"):
+		return "SCLK_RESULT must be outside the project directory: " + path
+	var parent_dir := DirAccess.open(resolved_parent)
+	if parent_dir != null and parent_dir.is_link(name):
+		return "SCLK_RESULT must not exist yet: " + path
 	return ""
 
 
