@@ -375,6 +375,15 @@ class RunnerContractTests(unittest.TestCase):
         self.assert_failure(proc, contains="engine error")
         self.assertIn("first line", proc.stderr)
 
+        long_error = self.result_script(
+            "long_error.gd",
+            epilogue='\tpush_error("failure\\n" + "detail\\n".repeat(35))\n\tquit(0)\n',
+        )
+        proc = self.run_sclk(["run", str(self.project), str(long_error)])
+        self.assert_failure(proc, contains="engine error")
+        self.assertIn("ERROR: failure", proc.stderr)
+        self.assertIn("at: push_error", proc.stderr)
+
         far = self.result_script(
             "far.gd",
             '{"ok":true,"far":true}',
@@ -391,6 +400,7 @@ class RunnerContractTests(unittest.TestCase):
         proc = self.run_sclk(["run", str(self.project), str(far)])
         payload = self.assert_success(proc)
         self.assertIs(payload["far"], True)
+        self.assertIn("filler 39", proc.stderr)
         self.assertIn("real warning between header and at line", proc.stderr)
 
     def test_missing_result_and_forged_stdout_success_fail(self):
@@ -548,6 +558,76 @@ class RunnerContractTests(unittest.TestCase):
         self.result_script(self.tmp / " lead.gd", '{"ok":true,"which":"lead"}')
         proc = self.run_sclk(["run", str(project), " lead.gd"], cwd=self.tmp)
         self.assert_failure(proc, contains="changed")
+
+    def test_backslash_paths_rejected(self):
+        marker = self.tmp / "executed"
+        marker_prelude = (
+            f"\tvar f := FileAccess.open({json.dumps(str(marker))}, FileAccess.WRITE)\n"
+            '\tf.store_string("ran")\n'
+            "\tf.close()\n"
+        )
+        script = self.result_script("ok.gd", prelude=marker_prelude)
+
+        base = self.tmp / "bs"
+        decoded_project = base / "c" / "d"
+        literal_project = base / "c\\d"
+        decoded_project.mkdir(parents=True)
+        literal_project.mkdir(parents=True)
+        proc = self.run_sclk(["run", str(literal_project), str(script)])
+        self.assert_failure(proc, contains="backslash")
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(decoded_project.iterdir()), [])
+        self.assertEqual(list(literal_project.iterdir()), [])
+
+        entries_dir = self.tmp / "entries"
+        entries_dir.mkdir()
+        literal_entry = self.result_script(self.tmp / "entries\\task.gd", prelude=marker_prelude)
+        decoded_entry = self.result_script(entries_dir / "task.gd", prelude=marker_prelude)
+        proc = self.run_sclk(["run", str(self.project), str(literal_entry)])
+        self.assert_failure(proc, contains="backslash")
+        self.assertFalse(marker.exists())
+        self.assertTrue(decoded_entry.exists())
+
+        backslash_tmp = self.tmp / "tmp\\dir"
+        backslash_tmp.mkdir()
+        proc = self.run_sclk(
+            ["run", str(self.project), str(script)], env={"TMPDIR": str(backslash_tmp)}
+        )
+        self.assert_failure(proc, contains="backslash")
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(backslash_tmp.iterdir()), [])
+        self.assertFalse((self.tmp / "tmp").exists())
+
+    def test_empty_args_and_missing_intermediate_paths_rejected(self):
+        marker = self.tmp / "executed"
+        script = self.result_script(
+            "marker.gd",
+            prelude=(
+                f"\tvar f := FileAccess.open({json.dumps(str(marker))}, FileAccess.WRITE)\n"
+                '\tf.store_string("ran")\n'
+                "\tf.close()\n"
+            ),
+        )
+        proc = self.run_sclk(["run", "", str(script)], cwd=self.project)
+        self.assert_failure(proc, contains="empty")
+        self.assertFalse(marker.exists())
+
+        proc = self.run_sclk(["run", str(self.project), ""])
+        self.assert_failure(proc, contains="empty")
+        self.assertFalse(marker.exists())
+
+        untouched = self.tmp / "untouched"
+        untouched.mkdir()
+        proc = self.run_sclk(["run", f"{self.tmp}/nonexistent/../untouched", str(script)])
+        self.assert_failure(proc, contains="project")
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(untouched.iterdir()), [])
+
+        proc = self.run_sclk(
+            ["run", str(self.project), f"{self.tmp}/nonexistent/../marker.gd"]
+        )
+        self.assert_failure(proc, contains="entry")
+        self.assertFalse(marker.exists())
 
     def test_project_path_with_spaces_and_percent20(self):
         project = self.manifest_project(self.tmp / "proj %20 dir", "percent")
@@ -713,6 +793,32 @@ class RunnerContractTests(unittest.TestCase):
                     time.sleep(remaining)
                 self.assertFalse(late_file.exists())
 
+    def test_huge_timeout_rejected_before_start(self):
+        marker = self.tmp / "executed"
+        script = self.result_script(
+            "marker.gd",
+            prelude=(
+                f"\tvar f := FileAccess.open({json.dumps(str(marker))}, FileAccess.WRITE)\n"
+                '\tf.store_string("ran")\n'
+                "\tf.close()\n"
+            ),
+        )
+        for value in ("1e30", "1e100", "86401"):
+            with self.subTest(timeout=value):
+                proc = self.run_sclk(
+                    ["run", str(self.project), str(script), "--timeout", value]
+                )
+                self.assert_failure(proc, contains="timeout")
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertFalse(marker.exists())
+                self.assertEqual(list(self.result_tmp.iterdir()), [])
+
+        proc = self.run_sclk(
+            ["run", str(self.project), str(script), "--timeout", "86400"]
+        )
+        self.assert_success(proc)
+        self.assertTrue(marker.exists())
+
     def test_usage_errors(self):
         script = self.result_script("ok.gd")
         cases = [
@@ -725,6 +831,7 @@ class RunnerContractTests(unittest.TestCase):
             ["run", str(self.project), str(script), "--timeout", "0"],
             ["run", str(self.project), str(script), "--timeout", "-1"],
             ["run", str(self.project), str(script), "--timeout", "abc"],
+            ["run", str(self.project), str(script), "--timeout", "1e30"],
         ]
         for args in cases:
             with self.subTest(args=args):

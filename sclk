@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 DEFAULT_TIMEOUT = 60.0
+MAX_TIMEOUT = 86400.0
 USAGE = (
     "usage: sclk run PROJECT EXTERNAL.gd [--render] [--timeout SECONDS] [-- args...]; "
     "arguments after -- follow Godot CLI semantics (edge whitespace is trimmed, %20 becomes a space)"
@@ -23,7 +24,8 @@ ERROR_DIAGNOSTICS = (
     (re.compile(r"^SHADER ERROR: "), re.compile(r"^(?: {3}| {10})at: .+ \(.*:\d+\)$")),
 )
 DIAGNOSTIC_HEADER = re.compile(r"^(ERROR|WARNING|SCRIPT ERROR|SHADER ERROR): ")
-MAX_DIAGNOSTIC_LINES = 32
+ADJACENT_DIAGNOSTIC_LINES = 32
+GDS_BACKTRACE_HEADER = re.compile(r"^\s+GDScript backtrace \(most recent call first\):$")
 
 
 class RunnerError(Exception):
@@ -70,6 +72,8 @@ def parse_timeout(value):
         raise RunnerError(f"invalid timeout: {value!r}; {USAGE}")
     if not math.isfinite(seconds) or seconds <= 0:
         raise RunnerError(f"timeout must be a positive number of seconds: {value!r}")
+    if seconds > MAX_TIMEOUT:
+        raise RunnerError(f"timeout must not exceed {MAX_TIMEOUT:g} seconds: {value!r}")
     return seconds
 
 
@@ -107,7 +111,14 @@ def parse_args(argv):
 
 
 def resolve_project(path_arg):
-    project = os.path.realpath(path_arg)
+    if not path_arg:
+        raise RunnerError("project path must not be empty")
+    try:
+        project = os.path.realpath(path_arg, strict=True)
+    except OSError as exc:
+        raise RunnerError(f"project path cannot be resolved: {path_arg} ({exc.strerror or exc})")
+    if "\\" in project:
+        raise RunnerError("project path must not contain a backslash")
     if not os.path.isdir(project):
         raise RunnerError(f"project is not a directory: {path_arg}")
     if os.path.isfile(os.path.join(project, "project.godot")):
@@ -122,7 +133,14 @@ def resolve_project(path_arg):
 
 
 def resolve_entry(path_arg, project):
-    entry = os.path.realpath(path_arg)
+    if not path_arg:
+        raise RunnerError("entry script path must not be empty")
+    try:
+        entry = os.path.realpath(path_arg, strict=True)
+    except OSError as exc:
+        raise RunnerError(f"entry script cannot be resolved: {path_arg} ({exc.strerror or exc})")
+    if "\\" in entry:
+        raise RunnerError("entry script path must not contain a backslash")
     if not os.path.isfile(entry):
         raise RunnerError(f"entry script is not a file: {path_arg}")
     if is_within(entry, project):
@@ -143,33 +161,47 @@ def make_result_dir(project):
     for base in (tempfile.gettempdir(), "/var/tmp", os.path.expanduser("~")):
         if not base:
             continue
-        real_base = os.path.realpath(base)
-        if not os.path.isdir(real_base) or is_within(real_base, project):
-            continue
         try:
-            return tempfile.mkdtemp(prefix="sclk-result-", dir=real_base)
+            real_base = os.path.realpath(base, strict=True)
         except OSError:
             continue
+        if not os.path.isdir(real_base) or is_within(real_base, project):
+            continue
+        if "\\" in real_base:
+            raise RunnerError("result directory path must not contain a backslash")
+        try:
+            result_dir = tempfile.mkdtemp(prefix="sclk-result-", dir=real_base)
+        except OSError:
+            continue
+        if "\\" in result_dir:
+            shutil.rmtree(result_dir, ignore_errors=True)
+            raise RunnerError("result directory path must not contain a backslash")
+        return result_dir
     raise RunnerError("cannot create a result directory outside the project")
 
 
 def find_engine_error(stderr_text):
+    lines = stderr_text.splitlines()
     pending = None
-    for line in stderr_text.splitlines():
+    for index, line in enumerate(lines):
         if DIAGNOSTIC_HEADER.match(line):
             pending = None
             for header_re, at_re in ERROR_DIAGNOSTICS:
                 if header_re.match(line):
-                    pending = (line, at_re, MAX_DIAGNOSTIC_LINES)
+                    pending = (line, at_re, ADJACENT_DIAGNOSTIC_LINES)
                     break
             continue
         if pending is None:
             continue
         header, at_re, remaining = pending
         if at_re.match(line):
-            return header
-        remaining -= 1
-        pending = (header, at_re, remaining) if remaining > 0 else None
+            if remaining > 0 or (
+                index + 1 < len(lines) and GDS_BACKTRACE_HEADER.match(lines[index + 1])
+            ):
+                return header
+            continue
+        if remaining > 0:
+            pending = (header, at_re, remaining - 1)
     return None
 
 
