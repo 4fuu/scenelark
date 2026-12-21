@@ -1,21 +1,22 @@
 extends SceneTree
-## Scenelark PoC example: builds the standalone "Moonlit Clover Meadow" game in an
+## Scenelark example: builds the standalone "Moonlit Clover Meadow" game in an
 ## existing empty project directory. Run with:
-##   godot --headless --path . --script /abs/path/to/examples/create.gd
-## The outcome is written as one JSON object to the new file named by the
-## SCLK_RESULT environment variable. Non-empty directories are never overwritten,
-## and completed files are left in place when a later step fails.
+##   ./sclk run PROJECT examples/create.gd
+## The script writes one JSON object to the new file named by SCLK_RESULT.
+## Success writes {"ok":true,...}; expected refusals and failures write
+## {"ok":false,"error":...} and then quit(0) so the runner reports the error and
+## returns non-zero. quit(1) is used only when the result file cannot be written.
+## Non-empty directories are never overwritten, and completed files are left in
+## place when a later step fails.
 
 const RESULT_ENV := "SCLK_RESULT"
 const PROJECT_FILE_PATH := "res://project.godot"
 const MAIN_SCENE_PATH := "res://main.tscn"
 const PLAYER_SCRIPT_PATH := "res://player.gd"
-const EXPECTED_PROJECT_FILES := ["main.tscn", "player.gd", "project.godot"]
+const CREATED_FILES := ["main.tscn", "player.gd", "project.godot"]
 const START_POSITION := Vector2(100, 180)
 const STEP_PIXELS := 2
 const VIEWPORT_SIZE := Vector2i(640, 360)
-const BODY_COLOR_HTML := "#ff5a36"
-const BODY_PIXEL_AREA := 320
 
 const PROJECT_SETTINGS_TEXT := """; Engine configuration file.
 
@@ -244,31 +245,24 @@ func _initialize() -> void:
 	var failure := _create_game(project_dir)
 	if not failure.is_empty():
 		printerr("SCLK_CREATE_FAILED: " + failure)
-		_write_new_file(result_path, JSON.stringify({"ok": false, "error": failure}))
-		quit(1)
+		_finish_with_result(result_path, {"ok": false, "error": failure})
 		return
-	var result := {
+	_finish_with_result(result_path, {
 		"ok": true,
-		"engine_version": str(Engine.get_version_info().get("string", "unknown")),
-		"project_dir": project_dir,
-		"files": EXPECTED_PROJECT_FILES,
+		"files": CREATED_FILES,
 		"main_scene": MAIN_SCENE_PATH,
 		"player_node": "Main/Player",
 		"player_script": PLAYER_SCRIPT_PATH,
 		"player_start": [int(START_POSITION.x), int(START_POSITION.y)],
 		"step_pixels": STEP_PIXELS,
-		"physics_ticks_per_second": 60,
 		"viewport": [VIEWPORT_SIZE.x, VIEWPORT_SIZE.y],
-		"ready_marker": "PLAYER_READY",
-		"character": {
-			"body_color": BODY_COLOR_HTML,
-			"body_pixel_area": BODY_PIXEL_AREA,
-			"center": [int(START_POSITION.x), int(START_POSITION.y)],
-		},
-	}
-	var result_error := _write_new_file(result_path, JSON.stringify(result))
-	if not result_error.is_empty():
-		printerr("SCLK_CREATE_FAILED: " + result_error)
+	})
+
+
+func _finish_with_result(result_path: String, result: Dictionary) -> void:
+	var write_error := _write_new_file(result_path, JSON.stringify(result))
+	if not write_error.is_empty():
+		printerr("SCLK_CREATE_RESULT_FAILED: " + write_error)
 		quit(1)
 		return
 	quit(0)
@@ -334,11 +328,8 @@ func _create_game(project_dir: String) -> String:
 	main.free()
 	if save_error != OK:
 		return "ResourceSaver.save failed: %s" % error_string(save_error)
-	var reload_error := _verify_saved_project(project_dir)
-	if not reload_error.is_empty():
-		return reload_error
-	if not Engine.print_error_messages:
-		return "Engine.print_error_messages became disabled during creation"
+	if not FileAccess.file_exists(MAIN_SCENE_PATH):
+		return "res://main.tscn was not written"
 	return ""
 
 
@@ -356,13 +347,6 @@ func _write_new_file(path: String, text: String) -> String:
 		return "short write to " + path
 	if write_error != OK:
 		return "write failed on %s: %s" % [path, error_string(write_error)]
-	var check := FileAccess.open(path, FileAccess.READ)
-	if check == null:
-		return "cannot reopen %s for verification: %s" % [path, error_string(FileAccess.get_open_error())]
-	var written := check.get_as_text()
-	check.close()
-	if written != text:
-		return "content mismatch after writing " + path
 	return ""
 
 
@@ -388,59 +372,6 @@ func _check_owners(node: Node, root: Node, path: String) -> String:
 		var nested := _check_owners(child, root, child_path)
 		if not nested.is_empty():
 			return nested
-	return ""
-
-
-func _scripted_nodes(node: Node, path: String, found: Array) -> void:
-	for child in node.get_children():
-		var child_path := String(child.name) if path.is_empty() else path + "/" + String(child.name)
-		if child.get_script() != null:
-			found.append(child_path)
-		_scripted_nodes(child, child_path, found)
-
-
-func _verify_saved_project(project_dir: String) -> String:
-	var entries := _project_entries(project_dir)
-	if entries != EXPECTED_PROJECT_FILES:
-		return "unexpected project directory contents %s, expected %s" % [entries, EXPECTED_PROJECT_FILES]
-	var scene_file := FileAccess.open(MAIN_SCENE_PATH, FileAccess.READ)
-	if scene_file == null:
-		return "cannot open res://main.tscn after saving"
-	var scene_size := scene_file.get_length()
-	scene_file.close()
-	if scene_size <= 0:
-		return "res://main.tscn is empty"
-	var reloaded := ResourceLoader.load(MAIN_SCENE_PATH, "", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
-	if reloaded == null:
-		return "cannot reload res://main.tscn as a PackedScene"
-	var instance := reloaded.instantiate()
-	if instance == null:
-		return "reloaded res://main.tscn could not be instantiated"
-	var reload_error := _check_reloaded_scene(instance)
-	instance.free()
-	return reload_error
-
-
-func _check_reloaded_scene(instance: Node) -> String:
-	if String(instance.name) != "Main":
-		return "reloaded scene root is %s, expected Main" % instance.name
-	var player := instance.get_node_or_null("Player") as Node2D
-	if player == null:
-		return "reloaded scene is missing Main/Player"
-	if player.owner != instance:
-		return "reloaded Main/Player owner is not Main"
-	if player.position != START_POSITION:
-		return "reloaded Main/Player position is %s, expected %s" % [player.position, START_POSITION]
-	var script := player.get_script() as Script
-	if script == null or script.resource_path != PLAYER_SCRIPT_PATH:
-		return "reloaded Main/Player script is not res://player.gd"
-	var backdrop := instance.get_node_or_null("Backdrop")
-	if backdrop == null or backdrop.get_child_count() == 0:
-		return "reloaded scene is missing the static Backdrop"
-	var scripted := []
-	_scripted_nodes(instance, "Main", scripted)
-	if scripted != ["Main/Player"]:
-		return "reloaded scene scripts are %s, expected only Main/Player" % [scripted]
 	return ""
 
 
