@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Independent Linux release export acceptance for a Scenelark-created project."""
 
-import hashlib
 import json
 import os
 import re
@@ -104,46 +103,40 @@ class CheckError(Exception):
     pass
 
 
-def snapshot(root):
-    entries = {}
+def is_within(path, root):
     try:
-        for current, dirs, files in os.walk(root, followlinks=False):
-            dirs.sort()
-            files.sort()
-            for name in dirs:
-                path = os.path.join(current, name)
-                rel = os.path.relpath(path, root).replace(os.sep, "/")
-                if os.path.islink(path):
-                    entries[rel] = ["link", os.readlink(path)]
-                else:
-                    entries[rel] = ["dir", ""]
-            for name in files:
-                path = os.path.join(current, name)
-                rel = os.path.relpath(path, root).replace(os.sep, "/")
-                if os.path.islink(path):
-                    entries[rel] = ["link", os.readlink(path)]
-                else:
-                    digest = hashlib.sha256()
-                    with open(path, "rb") as handle:
-                        for chunk in iter(lambda: handle.read(65536), b""):
-                            digest.update(chunk)
-                    entries[rel] = ["file", digest.hexdigest()]
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def read_source(project):
+    try:
+        with os.scandir(project) as scan:
+            entries = {entry.name: entry.is_file(follow_symlinks=False) for entry in scan}
     except OSError as exc:
-        raise CheckError(f"cannot read project directory: {exc}")
-    return entries
-
-
-def validate_source(entries):
-    kinds = {kind for kind, _ in entries.values()}
-    if kinds != {"file"} or sorted(entries) != EXPECTED_SOURCE_FILES:
+        raise CheckError(f"cannot list project directory: {exc}")
+    if sorted(entries) != EXPECTED_SOURCE_FILES:
         raise CheckError(
-            f"source project must contain exactly regular files {EXPECTED_SOURCE_FILES}; "
-            f"found {sorted(entries)}"
+            f"source project must contain exactly regular non-link files "
+            f"{EXPECTED_SOURCE_FILES}; found {sorted(entries)}"
+        )
+    non_files = [name for name, regular in entries.items() if not regular]
+    if non_files:
+        raise CheckError(
+            f"source project entries are not regular non-link files: {sorted(non_files)}"
         )
     scripts = {name for name in entries if name.endswith(".gd")}
     if scripts != EXPECTED_SOURCE_SCRIPTS:
         raise CheckError(f"unexpected source scripts: {sorted(scripts)}")
-    return scripts
+    contents = {}
+    for name in EXPECTED_SOURCE_FILES:
+        try:
+            with open(os.path.join(project, name), "rb") as handle:
+                contents[name] = handle.read()
+        except OSError as exc:
+            raise CheckError(f"cannot read source file {name}: {exc}")
+    return contents
 
 
 def find_godot():
@@ -175,28 +168,23 @@ def run_command(argv, cwd, timeout, env=None):
 
 def log_snippet(proc, limit=1600):
     text = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
-    if not text:
-        return "(no output)"
-    return text[-limit:]
+    return text[-limit:] if text else "(no output)"
 
 
-def engine_errors(text):
-    return [line for line in (text or "").splitlines() if ERROR_HEADER.match(line)]
-
-
-def require_success(proc, what):
+def check_process(proc, what, require_ready=False):
     if proc.returncode != 0:
         raise CheckError(f"{what} exited with status {proc.returncode}: {log_snippet(proc)}")
-    errors = engine_errors(proc.stdout) + engine_errors(proc.stderr)
+    errors = [
+        line
+        for line in (proc.stdout + "\n" + proc.stderr).splitlines()
+        if ERROR_HEADER.match(line)
+    ]
     if errors:
         raise CheckError(f"{what} reported engine errors: {errors[0]} ({log_snippet(proc)})")
-
-
-def require_player_ready(proc, what):
-    require_success(proc, what)
-    lines = {line.strip() for line in proc.stdout.splitlines()}
-    if PLAYER_READY not in lines:
-        raise CheckError(f"{what} did not print {PLAYER_READY}: {log_snippet(proc)}")
+    if require_ready:
+        lines = {line.strip() for line in proc.stdout.splitlines()}
+        if PLAYER_READY not in lines:
+            raise CheckError(f"{what} did not print {PLAYER_READY}: {log_snippet(proc)}")
 
 
 def check_source_startup(godot, project, work):
@@ -207,7 +195,7 @@ def check_source_startup(godot, project, work):
         cwd=copy,
         timeout=60,
     )
-    require_player_ready(proc, "source project startup")
+    check_process(proc, "source project startup", require_ready=True)
 
 
 def export_release(godot, project, work, label, extra_files=None):
@@ -227,7 +215,7 @@ def export_release(godot, project, work, label, extra_files=None):
         cwd=copy,
         timeout=120,
     )
-    require_success(proc, f"{label} Linux release export")
+    check_process(proc, f"{label} Linux release export")
 
     pck = out_dir / "game.pck"
     if not executable.is_file() or not os.access(executable, os.X_OK):
@@ -259,7 +247,7 @@ def check_isolated_startup(executable, pck, work, label):
         cwd=isolated,
         timeout=60,
     )
-    require_player_ready(proc, f"{label} isolated executable")
+    check_process(proc, f"{label} isolated executable", require_ready=True)
 
     without_pck = work / f"{label}-without-pck"
     without_pck.mkdir()
@@ -288,7 +276,7 @@ def inspect_pck(godot, pck, probe, work, label):
         timeout=60,
         env=env,
     )
-    require_success(proc, f"{label} PCK inspection")
+    check_process(proc, f"{label} PCK inspection")
     try:
         data = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -336,12 +324,18 @@ def run_acceptance(project_arg):
     if not os.path.isdir(project):
         raise CheckError(f"project is not a directory: {project_arg}")
 
-    before = snapshot(project)
-    whitelist = validate_source(before)
-    godot = find_godot()
-
+    before = read_source(project)
+    whitelist = set(EXPECTED_SOURCE_SCRIPTS)
     try:
-        with tempfile.TemporaryDirectory(prefix="sclk-export-") as temp:
+        temp_root = os.path.realpath(tempfile.gettempdir())
+        if is_within(temp_root, project):
+            raise CheckError(f"temporary directory root is inside the project: {temp_root}")
+        godot = find_godot()
+        try:
+            temp = tempfile.mkdtemp(prefix="sclk-export-", dir=temp_root)
+        except OSError as exc:
+            raise CheckError(f"cannot create temporary directory under {temp_root}: {exc}")
+        try:
             work = Path(temp)
             probe = work / "pck_probe.gd"
             probe.write_text(PCK_PROBE, encoding="utf-8")
@@ -364,26 +358,32 @@ def run_acceptance(project_arg):
                 f"{len(raw)} raw files, {len(logical)} logical files"
             )
 
+            injected = "nested/renamed.gd"
             _, injected_pck = export_release(
                 godot,
                 project,
                 work,
                 "renamed",
-                extra_files={"renamed.gd": "extends Node\n"},
+                extra_files={injected: "extends Node\n"},
             )
             injected_raw, injected_logical = inspect_pck(
                 godot, injected_pck, probe, work, "renamed"
             )
             injected_problems = audit_pck(injected_raw, injected_logical, whitelist)
-            if not any("renamed.gd" in problem for problem in injected_problems):
+            if not any(injected in problem for problem in injected_problems):
                 raise CheckError(
-                    "PCK audit did not reject injected renamed.gd: "
+                    f"PCK audit did not reject injected {injected}: "
                     + (", ".join(injected_problems) or "no problems reported")
                 )
-            print("injected renamed.gd audit: rejected")
+            print(f"injected {injected} audit: rejected")
             print("ok")
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
     finally:
-        after = snapshot(project)
+        try:
+            after = read_source(project)
+        except CheckError:
+            after = None
         if after != before:
             raise CheckError("source project was modified during acceptance")
 
