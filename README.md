@@ -28,7 +28,9 @@ Godot's `--headless` driver does not draw frames. For screenshots, `--render` ru
 ./sclk run "$demo/game" examples/playtest.gd --render -- "$demo/idle" idle
 ```
 
-The [playtest](examples/playtest.gd) injects a right-arrow event into Godot for 30 physics steps, releases it and checks that the player stops. The player moves from x=100 to x=160. The idle control stays at x=100. Compare `before.png` and `after.png` in each new output directory. Use a fresh absolute path outside the project for each run.
+The [playtest](examples/playtest.gd) injects a right-arrow event into Godot for 30 physics steps, releases it and checks that the player stops. The player moves from x=100 to x=160. The idle control stays at x=100. Compare `before.png` and `after.png` in each new output directory.
+
+Choose a new directory outside the project under an existing parent. Pass its absolute path without symlinks, backslashes, `.` or `..` components.
 
 ## Run your own automation
 
