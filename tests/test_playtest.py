@@ -385,7 +385,7 @@ class PlaytestExampleTests(unittest.TestCase):
         cli_inside = self.run_sclk(
             ["run", str(self.project), str(PLAYTEST), "--", str(inside), "right"]
         )
-        self.assert_cli_failure(cli_inside, contains="inside the project")
+        self.assert_cli_failure(cli_inside, contains="outside the project")
         self.assertFalse(inside.exists())
 
         link = self.tmp / "link-to-project"
@@ -393,7 +393,7 @@ class PlaytestExampleTests(unittest.TestCase):
         cli_link = self.run_sclk(
             ["run", str(self.project), str(PLAYTEST), "--", str(link / "out"), "right"]
         )
-        self.assert_cli_failure(cli_link, contains="inside the project")
+        self.assert_cli_failure(cli_link, contains="symlink")
         self.assertFalse((self.project / "out").exists())
 
         cli_relative = self.run_sclk(
@@ -460,8 +460,88 @@ class PlaytestExampleTests(unittest.TestCase):
         proc = self.run_sclk(
             ["run", str(guard), str(PLAYTEST), "--", str(combined), "right"]
         )
-        self.assert_cli_failure(proc, contains="inside the project")
+        self.assert_cli_failure(proc, contains="..")
         self.assertFalse((guard / "out").exists())
+
+        missing = self.tmp / "missing-parent" / ".." / "out"
+        proc = self.run_sclk(
+            ["run", str(self.project), str(PLAYTEST), "--", str(missing), "right"]
+        )
+        self.assert_cli_failure(proc, contains="..")
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_rejects_symlink_chains_and_unresolved_links(self):
+        project_before = self.snapshot_tree(self.project)
+        l34 = self.tmp / "l34"
+        l34.symlink_to(self.project, target_is_directory=True)
+        previous = l34
+        for index in range(33, 0, -1):
+            link = self.tmp / f"l{index}"
+            link.symlink_to(previous.name, target_is_directory=True)
+            previous = link
+        chain_out = self.tmp / "l1" / "leak"
+        proc = self.run_playtest(self.project, chain_out, "idle")
+        self.assert_cli_failure(proc, contains="symlink")
+        self.assertFalse((self.project / "leak").exists())
+        self.assertEqual(self.snapshot_tree(self.project), project_before)
+
+        dangling = self.tmp / "dangling"
+        dangling.symlink_to(self.tmp / "missing-target", target_is_directory=True)
+        proc = self.run_playtest(self.project, dangling / "out", "idle", render=False)
+        self.assert_cli_failure(proc, contains="symlink")
+        self.assertFalse((self.tmp / "missing-target").exists())
+
+        loop_a = self.tmp / "loop-a"
+        loop_b = self.tmp / "loop-b"
+        loop_a.symlink_to(loop_b.name, target_is_directory=True)
+        loop_b.symlink_to(loop_a.name, target_is_directory=True)
+        proc = self.run_playtest(self.project, loop_a / "out", "idle", render=False)
+        self.assert_cli_failure(proc, contains="symlink")
+
+        final_link = self.tmp / "final-link"
+        final_link.symlink_to(self.tmp / "missing-target", target_is_directory=True)
+        proc = self.run_playtest(self.project, final_link, "idle", render=False)
+        self.assert_cli_failure(proc, contains="must not exist")
+        self.assertFalse((self.tmp / "missing-target").exists())
+
+    def test_rejects_ambiguous_backslash_path(self):
+        base = self.tmp / "backslash"
+        slash_dir = base / "c" / "d"
+        slash_dir.mkdir(parents=True)
+        literal_dir = base / "c\\d"
+        literal_dir.mkdir()
+        out_dir = literal_dir / "leak"
+        proc = self.run_playtest(self.project, out_dir, "idle", render=False)
+        self.assert_cli_failure(proc, contains="backslash")
+        self.assertFalse((slash_dir / "leak").exists())
+        self.assertFalse((literal_dir / "leak").exists())
+
+        result_literal = self.tmp / "res\\dir"
+        result_literal.mkdir()
+        result_slash = self.tmp / "res" / "dir"
+        result_slash.mkdir(parents=True)
+        direct = subprocess.run(
+            [
+                self.godot,
+                "--headless",
+                "--path",
+                str(self.project),
+                "--script",
+                str(PLAYTEST),
+                "--",
+                str(self.tmp / "fresh-backslash-out"),
+                "right",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self.cli_env({"SCLK_RESULT": str(result_literal / "result.json")}),
+            cwd=self.project,
+            timeout=60,
+        )
+        self.assertNotEqual(direct.returncode, 0)
+        self.assertFalse((result_literal / "result.json").exists())
+        self.assertFalse((result_slash / "result.json").exists())
 
     def test_disabled_movement_fails_right_playtest(self):
         project = self.copy_project("no-move")

@@ -22,15 +22,16 @@ const CENTROID_TOLERANCE := 0.01
 
 func _initialize() -> void:
 	var result_path := OS.get_environment(RESULT_ENV)
-	var path_error := _validate_result_path(result_path)
-	if not path_error.is_empty():
-		printerr("SCLK_PLAYTEST_FAILED: " + path_error)
+	var result_check := _validate_result_path(result_path)
+	if not result_check["error"].is_empty():
+		printerr("SCLK_PLAYTEST_FAILED: " + result_check["error"])
 		quit(1)
 		return
+	var result_target: String = result_check["path"]
 	var outcome: Dictionary = await _playtest()
 	if outcome.get("ok", false) and not Engine.print_error_messages:
 		outcome = _failure("Engine.print_error_messages is disabled; error diagnostics cannot be trusted")
-	var write_error := _write_result(result_path, outcome)
+	var write_error := _write_result(result_target, outcome)
 	if not write_error.is_empty():
 		printerr("SCLK_PLAYTEST_FAILED: " + write_error)
 		quit(1)
@@ -282,80 +283,75 @@ func _save_png(image: Image, path: String) -> String:
 
 
 func _validate_output_dir(output_dir: String, project_dir: String) -> Dictionary:
-	if not output_dir.begins_with("/"):
-		return {"error": "output directory must be an absolute Linux path: " + output_dir, "path": ""}
-	if FileAccess.file_exists(output_dir) or DirAccess.dir_exists_absolute(output_dir):
-		return {"error": "output directory must not exist yet: " + output_dir, "path": ""}
-	var trimmed := output_dir
+	return _validate_new_path(output_dir, project_dir, "output directory")
+
+
+func _validate_result_path(path: String) -> Dictionary:
+	if path.is_empty():
+		return {"error": "SCLK_RESULT is not set", "path": ""}
+	return _validate_new_path(path, _normalized_project_dir(), "SCLK_RESULT")
+
+
+func _validate_new_path(path: String, project_dir: String, label: String) -> Dictionary:
+	if not path.begins_with("/"):
+		return {"error": label + " must be an absolute Linux path: " + path, "path": ""}
+	if path.contains("\\"):
+		return {"error": label + " must not contain backslashes: " + path, "path": ""}
+	var trimmed := path
 	while trimmed.length() > 1 and trimmed.ends_with("/"):
 		trimmed = trimmed.left(trimmed.length() - 1)
-	var name := trimmed.get_file()
-	if name.is_empty() or name == "." or name == "..":
-		return {"error": "output directory must name a new directory: " + output_dir, "path": ""}
-	var parent_raw := trimmed.get_base_dir()
-	if not DirAccess.dir_exists_absolute(parent_raw):
-		return {"error": "output directory parent does not exist: " + parent_raw, "path": ""}
-	var resolved_parent := _resolve_links(parent_raw)
-	var resolved_project := _resolve_links(project_dir)
-	var target := resolved_parent.path_join(name)
-	if target == resolved_project or target.begins_with(resolved_project + "/"):
-		return {"error": "output directory resolves inside the project: " + output_dir, "path": ""}
-	var parent_dir := DirAccess.open(resolved_parent)
+	if trimmed == "/":
+		return {"error": label + " must not exist yet: " + path, "path": ""}
+	var parts := trimmed.split("/", false)
+	for part in parts:
+		if part == "." or part == "..":
+			return {"error": label + " must not contain . or .. components: " + path, "path": ""}
+	var parent_parts := parts.slice(0, parts.size() - 1)
+	var parent_error := _check_existing_dir(parent_parts, label)
+	if not parent_error.is_empty():
+		return {"error": parent_error, "path": ""}
+	var parent_path := "/"
+	if parent_parts.size() > 0:
+		parent_path = "/" + "/".join(parent_parts)
+	var name := parts[parts.size() - 1]
+	var target := parent_path.path_join(name)
+	var project_error := _check_project_path(project_dir, label)
+	if not project_error.is_empty():
+		return {"error": project_error, "path": ""}
+	if target == project_dir or target.begins_with(project_dir + "/"):
+		return {"error": label + " must be outside the project: " + path, "path": ""}
+	var parent_dir := DirAccess.open(parent_path)
 	if (
 		FileAccess.file_exists(target)
 		or DirAccess.dir_exists_absolute(target)
 		or (parent_dir != null and parent_dir.is_link(name))
 	):
-		return {"error": "output directory must not exist yet: " + output_dir, "path": ""}
+		return {"error": label + " must not exist yet: " + path, "path": ""}
 	return {"error": "", "path": target}
 
 
-func _resolve_links(path: String, depth: int = 0) -> String:
-	if depth > 32 or not path.begins_with("/"):
-		return path
+func _check_existing_dir(parts: PackedStringArray, label: String) -> String:
 	var current := "/"
-	for part in path.split("/", false):
-		if part.is_empty() or part == ".":
-			continue
-		if part == "..":
-			if current != "/":
-				current = current.get_base_dir()
-			continue
+	for part in parts:
 		var parent := DirAccess.open(current)
-		if parent != null and parent.is_link(part):
-			var target := parent.read_link(part)
-			var joined := target if target.begins_with("/") else current.path_join(target)
-			current = _resolve_links(joined, depth + 1)
-		else:
-			current = current.path_join(part)
-	return current
-
-
-func _validate_result_path(path: String) -> String:
-	if path.is_empty():
-		return "SCLK_RESULT is not set"
-	if not path.begins_with("/"):
-		return "SCLK_RESULT must be an absolute Linux path: " + path
-	if FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path):
-		return "SCLK_RESULT must not exist yet: " + path
-	var trimmed := path
-	while trimmed.length() > 1 and trimmed.ends_with("/"):
-		trimmed = trimmed.left(trimmed.length() - 1)
-	var name := trimmed.get_file()
-	if name.is_empty() or name == "." or name == "..":
-		return "SCLK_RESULT must name a new file: " + path
-	var parent_raw := trimmed.get_base_dir()
-	if not DirAccess.dir_exists_absolute(parent_raw):
-		return "SCLK_RESULT parent directory does not exist: " + parent_raw
-	var resolved_parent := _resolve_links(parent_raw)
-	var resolved_project := _resolve_links(_normalized_project_dir())
-	var target := resolved_parent.path_join(name)
-	if target == resolved_project or target.begins_with(resolved_project + "/"):
-		return "SCLK_RESULT must be outside the project directory: " + path
-	var parent_dir := DirAccess.open(resolved_parent)
-	if parent_dir != null and parent_dir.is_link(name):
-		return "SCLK_RESULT must not exist yet: " + path
+		if parent == null:
+			return label + " parent directory does not exist: " + current
+		if parent.is_link(part):
+			return label + " must not contain symlink components: " + current.path_join(part)
+		current = current.path_join(part)
+		if not DirAccess.dir_exists_absolute(current):
+			return label + " parent directory does not exist: " + current
 	return ""
+
+
+func _check_project_path(project_dir: String, label: String) -> String:
+	if not project_dir.begins_with("/") or project_dir.contains("\\"):
+		return label + " cannot be validated against ambiguous project path: " + project_dir
+	var parts := project_dir.split("/", false)
+	for part in parts:
+		if part == "." or part == "..":
+			return label + " cannot be validated against ambiguous project path: " + project_dir
+	return _check_existing_dir(parts, label)
 
 
 func _normalized_project_dir() -> String:
