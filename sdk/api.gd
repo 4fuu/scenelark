@@ -1,5 +1,5 @@
 extends SceneTree
-## Query ClassDB metadata or project script metadata without loading the game.
+## Query ClassDB metadata or project script metadata in the selected project.
 ## Arguments: [class-or-script, search-text, "engine"|"project"]
 
 const API_NOTE := "ClassDB metadata; not guaranteed available in a game SceneTree; excludes project scripts"

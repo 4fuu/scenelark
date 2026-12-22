@@ -340,6 +340,8 @@ class AgentCliTests(unittest.TestCase):
             "never filtered",
         ):
             self.assertIn(needle, help_text)
+        self.assertNotIn("without loading your game", help_text)
+        self.assertNotIn("without running gameplay", help_text)
         self.assertEqual(self.text("guide"), self.text("guide", "start"))
         guide_help = self.text("guide", "--help")
         for topic in (
@@ -396,6 +398,9 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("ClassDB metadata", api_help)
         self.assertIn("--project", api_help)
         self.assertIn("not guaranteed side-effect-free", api_help)
+        self.assertNotIn("without loading your game", api_help)
+        inspect_help = self.text("inspect", "--help")
+        self.assertNotIn("without running gameplay", inspect_help)
         self.assertIn("change_scene_to_packed", self.text("play", "--help"))
         example_help = self.text("example", "--help")
         for name in ("create", "edit", "playtest"):

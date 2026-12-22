@@ -1,4 +1,4 @@
-sclk api queries engine metadata and project scripts without loading your game.
+sclk api queries engine metadata or project scripts and scenes.
 Output is JSON {ok:true, source, ...}. Failures are {ok:false, error} and exit 1.
 
 Engine classes (ClassDB metadata):
