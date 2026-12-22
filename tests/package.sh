@@ -238,6 +238,16 @@ json_check "$work/result.json" ok
 if [[ $platform == linux ]]; then
     PATH="$clean_path" ./sclk play restored playtest.gd --renderer software -- "$work/right" right
     PATH="$clean_path" GODOT_BIN="$managed" "$python3_bin" "$root/tests/check_export.py" restored
+    export XDG_DATA_HOME="$work/web-data"
+    ./sclk engine install-templates >"$work/templates.json"
+    json_check "$work/templates.json" managed "$XDG_DATA_HOME/godot/export_templates/4.8.stable"
+    PATH="$no_tools" ./sclk --offline engine install-templates
+    ./sclk snapshot game export-copy
+    ./sclk guide export | awk '/^\[preset.0\]$/{p=1} /^$/{p=0} p' > export-copy/export_presets.cfg
+    mkdir build
+    "$managed" --headless --path export-copy --import
+    "$managed" --headless --path export-copy --export-release Web "$PWD/build/index.html"
+    for ext in html js wasm pck; do test -s "build/index.$ext"; done
 else
     PATH="$no_tools" ./sclk eval restored 'return Engine.get_version_info().get("string", "")' >"$work/result.json"
     json_check "$work/result.json" version48

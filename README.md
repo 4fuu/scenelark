@@ -69,13 +69,14 @@ sclk inspect game --node Player
 | Inspect or discover | `sclk inspect game --runtime`, `sclk api --project game` |
 | Run or evaluate GDScript | `sclk run game script.gd`, `sclk eval game CODE` |
 | Capture or playtest | `sclk capture game out.png`, `sclk play game script.gd` |
+| Prepare a Web build | `sclk engine install-templates`, `sclk guide export` |
 | Read embedded guidance | `sclk guide TOPIC`, `sclk example NAME` |
 
 ## Boundaries
 
 - Use trusted projects only. Scripts and autoloads run with your permissions and failed edits persist. Close the Godot editor and take a snapshot before edits or imports.
 - `inspect` reads saved scene state. Use `sclk inspect game --runtime` to observe the scene after `_ready`. Off-tree instantiation, `api --project` and property reads can still run constructors, getters, autoloads and script initialization, so they are not guaranteed side-effect-free.
-- Platform limits: `export` supports Linux x86-64 only and may download a 1.35 GB template archive on first use. macOS and Windows rendering needs a graphical session.
+- Export with Godot's own CLI. Scenelark installs the single-threaded Web release template (9.7 MB) by default. Use `sclk engine install-templates --all` for the standard pack (1.35 GB). Rendering on macOS and Windows needs a graphical session.
 
 Docs: [installation](docs/installation.md), [command guide](docs/usage.md), [architecture](docs/architecture.md), [releasing sclk](docs/release.md).
 

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::builder::{OsStringValueParser, TypedValueParser};
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand};
 
 use crate::render::Renderer;
@@ -128,7 +128,7 @@ pub enum Command {
         #[arg(long, default_value = DEFAULT_TIMEOUT, value_parser = parse_timeout)]
         timeout: Duration,
     },
-    /// Inspect the selected editor or install the pinned editor
+    /// Locate Godot or install the editor or export templates
     #[command(subcommand)]
     Engine(Engine),
     /// Diagnose the engine, rendering and cache without installing or downloading
@@ -164,18 +164,6 @@ pub enum Command {
         snapshot: PathBuf,
         /// New destination directory; never overwritten
         destination: PathBuf,
-    },
-    /// Export a disposable copy using a Linux x86-64 preset, fetching the template on demand
-    #[command(after_help = include_str!("../docs/export.txt"))]
-    Export {
-        /// Godot project directory
-        project: PathBuf,
-        /// Preset name in export_presets.cfg
-        #[arg(long)]
-        preset: String,
-        /// New output directory outside the project
-        #[arg(long)]
-        output: PathBuf,
     },
     /// Run one external SceneTree script against a Godot project
     #[command(after_help = include_str!("../docs/run.txt"))]
@@ -213,6 +201,12 @@ pub enum Engine {
     Status,
     /// Download and verify the pinned Godot 4.8 editor for this platform (with --offline, use the cache only)
     Install,
+    /// Install the Godot 4.8 single-threaded Web release template (9.7 MB; see sclk guide export)
+    InstallTemplates {
+        /// Install the complete standard template pack instead (1.35 GB download, 2.11 GB installed)
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 fn path_value() -> impl TypedValueParser<Value = PathBuf> {
@@ -268,6 +262,10 @@ where
         Ok(cli) => cli,
         Err(err) => match err.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => err.exit(),
+            ErrorKind::InvalidSubcommand if matches!(err.get(ContextKind::InvalidSubcommand), Some(ContextValue::String(name)) if name == "export") =>
+            {
+                return Err("Use Godot directly to export; see sclk guide export for templates and commands".into());
+            }
             _ => return Err(err.to_string()),
         },
     };
@@ -393,6 +391,19 @@ mod tests {
     }
 
     #[test]
+    fn retired_export_points_to_native_instructions() {
+        let error =
+            parse_args(&["export", "game", "--preset", "Linux", "--output", "build"]).unwrap_err();
+        assert!(error.contains("sclk guide export"), "{error}");
+        assert!(matches!(
+            parse_args(&["guide", "export"]),
+            Ok(Command::Guide {
+                topic: Some(Topic::Export)
+            })
+        ));
+    }
+
+    #[test]
     fn parses_renderer_only_on_rendering_commands() {
         for args in [
             &["run", "p", "e", "--renderer", "software"][..],
@@ -406,16 +417,7 @@ mod tests {
         for args in [
             &["init", "p", "--renderer", "gpu"][..],
             &["engine", "status", "--renderer", "gpu"][..],
-            &[
-                "export",
-                "p",
-                "--preset",
-                "Linux",
-                "--output",
-                "out",
-                "--renderer",
-                "gpu",
-            ][..],
+            &["engine", "install-templates", "--renderer", "gpu"][..],
         ] {
             assert!(parse_args(args).is_err(), "{args:?}");
         }

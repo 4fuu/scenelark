@@ -1,6 +1,6 @@
 [package]
 name = "sclk"
-version = "2026.1222.1"
+version = "2026.1222.2"
 edition = "2021"
 rust-version = "1.85"
 description = "Run external GDScript against standard Godot projects"
@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
+miniz_oxide = "0.8"
 regex = "1"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"

@@ -1,37 +1,56 @@
-Linux x86-64 only. If game/export_presets.cfg does not exist, create it with:
+Use Godot 4.8 stable to export. The editor packages the project with a prebuilt
+runtime (an export template). The editor download does not include templates.
+
+Web release (POSIX shell, from the parent of a trusted game with a main scene):
+  sclk engine status
+  sclk engine install-templates
+  sclk snapshot game export-copy
+
+Set GODOT to the editor path from the status JSON, e.g. GODOT='/path/to/godot'.
+If missing, use the path from sclk engine install. Check "$GODOT" --version.
+The templates command returns the template directory, not the editor path.
+Use a fresh copy because native export can write project files. Keep automation
+scripts outside the game. Stop on errors and read Godot's diagnostics.
+
+Use the Compatibility renderer (renderer/rendering_method="gl_compatibility"
+under [rendering] in project.godot). Create export-copy/export_presets.cfg with
+the following preset. If presets exist, reuse a matching one or append with the
+next consecutive number in both section headers and a unique name.
 
 [preset.0]
-name="Linux"
-platform="Linux"
+name="Web"
+platform="Web"
 export_filter="all_resources"
 include_filter=""
 exclude_filter=""
 [preset.0.options]
-binary_format/architecture="x86_64"
-binary_format/embed_pck=false
+variant/extensions_support=false
+variant/thread_support=false
 
-For an existing file, use the name of a Linux x86-64 preset with a separate PCK.
-Export checks the preset name, platform and architecture before template lookup.
-Run from the parent of game:
+  mkdir build
+  "$GODOT" --headless --path export-copy --import
+  "$GODOT" --headless --path export-copy --export-release Web "$PWD/build/index.html"
+  python3 -m http.server 8000 --bind 127.0.0.1 --directory build
 
-  sclk export game --preset Linux --output build
+Serve the whole build directory over HTTP, not file://. Open the server root in
+a WebGL 2 browser, check the console for errors, then test input (Right moves
+the demo player). Keep the HTML, JS, WASM, PCK and other files together. Serve
+.wasm as application/wasm. This single-threaded build needs no isolation headers.
 
-If the preset sets a nonempty custom_template/release, its path must resolve to
-a file: an absolute path or a path inside the project root (res:// is also
-accepted). An invalid custom path fails the export instead of falling back to
-another template. Only when custom_template/release is unset or empty does
-export check the standard user template at
-$XDG_DATA_HOME/godot/export_templates/4.8.stable/linux_release.x86_64
-(default ~/.local/share/...), then the managed cache at
-<cache>/scenelark/4.8-stable/linux_release.x86_64 (cache root: first absolute
-XDG_CACHE_HOME or HOME/.cache). If none exists, the first export downloads the
-official Godot 4.8 export templates archive (1.35 GB) and caches only
-linux_release.x86_64 after SHA-256 verification. --offline or SCLK_OFFLINE=1
-forbids the download and requires a valid existing template; a corrupt cached
-template fails, so move it aside before reinstalling.
+Template selection:
+  sclk engine install-templates         # single-threaded Web release, no extensions
+  sclk engine install-templates --all   # all standard targets and debug variants
+The default fetches only 9.7 MB via HTTP Range. If unsupported, --all explicitly
+downloads the 1.35 GB archive (allow 3.5 GB free during installation). Both
+verify SHA-256, reuse matching files in Godot's user data directory and refuse
+to replace conflicting files. --offline verifies only. Threaded Web builds need
+cross-origin isolation: use HTTPS or localhost, Cross-Origin-Opener-Policy:
+same-origin and Cross-Origin-Embedder-Policy: require-corp with compatible assets.
 
-Use a new output directory outside the game. Export runs on a disposable copy
-and never edits the source project; it checks for the Linux executable and
-separate PCK after the export run. Output JSON: {ok, executable, pck}. Keep the
-executable and its PCK together. Launch the result independently to verify
-startup. Do not put automation scripts under res://, even as symlinks.
+Desktop: install --all, configure the corresponding presets in the copy and use
+their exact names. These examples assume build exists and the names shown:
+  "$GODOT" --headless --path export-copy --export-release Linux "$PWD/build/game.x86_64"
+  "$GODOT" --headless --path export-copy --export-release "Windows Desktop" "$PWD/build/game.exe"
+  "$GODOT" --headless --path export-copy --export-release macOS "$PWD/build/game.zip"
+Keep companion files together and verify startup on the target OS. Signing and
+notarization may require additional platform tools and credentials.

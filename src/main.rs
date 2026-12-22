@@ -251,11 +251,14 @@ async fn dispatch() -> Result<Output, Failure> {
         cli::Command::Engine(action) => {
             let path = match action {
                 cli::Engine::Install => installer::install(offline, None)?,
+                cli::Engine::InstallTemplates { all } => {
+                    installer::templates::install(all, offline)?
+                }
                 cli::Engine::Status => engine::editor()?,
             };
             let path = path
                 .to_str()
-                .ok_or_else(|| Failure::Error("editor path is not UTF-8".into()))?;
+                .ok_or_else(|| Failure::Error("engine path is not UTF-8".into()))?;
             Ok(Output::success(json!({"ok":true, "path":path}).to_string()))
         }
         cli::Command::Doctor { renderer } => {
@@ -271,13 +274,6 @@ async fn dispatch() -> Result<Output, Failure> {
             snapshot: project,
             destination,
         } => workspace::duplicate(&project, &destination).map(Output::success),
-        cli::Command::Export {
-            project,
-            preset,
-            output,
-        } => workspace::export(&project, &preset, &output, offline)
-            .await
-            .map(Output::success),
         cli::Command::Play(run) => run_script(run, true, offline).await.map(Output::success),
         cli::Command::Run(run) => {
             let render = run.render || run.renderer.is_some();

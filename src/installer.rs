@@ -44,26 +44,9 @@ const WINDOWS_ARCHIVE_SHA256: &str =
 const WINDOWS_BINARY_SHA256: &str =
     "8c7728414c31641c0ce9411dc0e00f2f06915890d7fbf94e63b6592379ee491c";
 
-#[cfg(target_os = "linux")]
-const TEMPLATE_NAME: &str = "linux_release.x86_64";
-#[cfg(target_os = "linux")]
-const TEMPLATE_RELATIVE: &str = "godot/export_templates/4.8.stable/linux_release.x86_64";
-#[cfg(target_os = "linux")]
-const TEMPLATE_MEMBER: &str = "templates/linux_release.x86_64";
-#[cfg(target_os = "linux")]
-const TEMPLATE_DOWNLOAD_URL: &str =
-    "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz";
-#[cfg(target_os = "linux")]
-const TEMPLATE_ARCHIVE_SHA256: &str =
-    "b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78";
-#[cfg(target_os = "linux")]
-const TEMPLATE_SHA256: &str = "b82e14a8372e07ac58abf333459175bbe2c156e2c66258390dcc7adb4900a535";
-#[cfg(target_os = "linux")]
-const TEMPLATE_SIZE_NOTE: &str = "1.35 GB";
+pub mod templates;
 
 const DOWNLOAD_TIMEOUT_SECONDS: &str = "300";
-#[cfg(target_os = "linux")]
-const TEMPLATE_DOWNLOAD_TIMEOUT_SECONDS: &str = "900";
 const INTERRUPTED_MESSAGE: &str = "interrupted";
 
 struct InterruptGuard {
@@ -236,15 +219,7 @@ fn install_in(
             let artifact = platform
                 .file_artifact()
                 .expect("file platform has an editor artifact");
-            install_file_artifact(
-                &artifact,
-                &path,
-                offline,
-                project,
-                "managed Godot",
-                None,
-                guard,
-            )
+            install_file_artifact(&artifact, &path, offline, project, "managed Godot", guard)
         }
     }
 }
@@ -305,59 +280,12 @@ pub fn managed_path() -> Result<PathBuf, String> {
     Ok(managed_path_in(&cache, platform))
 }
 
-/// Returns the Linux x86-64 release export template, preferring an existing standard user template.
-#[cfg(target_os = "linux")]
-pub fn template(offline: bool, project: &Path) -> Result<PathBuf, Failure> {
-    let guard = InterruptGuard::listen()?;
-    let result = {
-        let standard = standard_template_path();
-        template_in(standard.as_deref(), offline, project, &guard, cache_root)
-    };
-    finish(result, &guard)
-}
-
-#[cfg(target_os = "linux")]
-fn template_in(
-    standard: Option<&Path>,
-    offline: bool,
-    project: &Path,
-    guard: &InterruptGuard,
-    cache_root: impl FnOnce() -> Result<PathBuf, String>,
-) -> Result<PathBuf, String> {
-    if let Some(path) = standard.filter(|path| path.is_file()) {
-        return Ok(path.to_path_buf());
-    }
-    let cache_root = cache_root()?;
-    let destination = template_path_in(&cache_root);
-    let note = format!(
-        "Downloading Godot 4.8 Linux x86-64 export templates ({TEMPLATE_SIZE_NOTE}) to {}",
-        destination.display()
-    );
-    let artifact = FileArtifact {
-        url: TEMPLATE_DOWNLOAD_URL,
-        archive_sha256: TEMPLATE_ARCHIVE_SHA256,
-        member: TEMPLATE_MEMBER,
-        content_sha256: TEMPLATE_SHA256,
-        timeout_seconds: TEMPLATE_DOWNLOAD_TIMEOUT_SECONDS,
-    };
-    install_file_artifact(
-        &artifact,
-        &destination,
-        offline,
-        Some(project),
-        "Linux export template",
-        Some(&note),
-        guard,
-    )
-}
-
 fn install_file_artifact(
     artifact: &FileArtifact,
     destination: &Path,
     offline: bool,
     project: Option<&Path>,
     label: &str,
-    download_note: Option<&str>,
     guard: &InterruptGuard,
 ) -> Result<PathBuf, String> {
     guard.check()?;
@@ -396,9 +324,6 @@ fn install_file_artifact(
         })?;
 
     let archive = staging.path().join("godot.zip");
-    if let Some(note) = download_note {
-        eprintln!("{note}");
-    }
     download(artifact.url, &archive, artifact.timeout_seconds, guard)?;
     guard.check()?;
     verify_sha256(&archive, artifact.archive_sha256)
@@ -595,34 +520,6 @@ fn managed_path_in(cache_root: &Path, platform: Platform) -> PathBuf {
 #[cfg(any(target_os = "macos", all(test, unix)))]
 fn app_dir_in(cache_root: &Path) -> PathBuf {
     version_dir_in(cache_root).join(MACOS_APP_NAME)
-}
-
-#[cfg(target_os = "linux")]
-fn template_path_in(cache_root: &Path) -> PathBuf {
-    version_dir_in(cache_root).join(TEMPLATE_NAME)
-}
-
-#[cfg(target_os = "linux")]
-fn standard_template_path() -> Option<PathBuf> {
-    standard_template_path_from(
-        env::var_os("XDG_DATA_HOME").as_deref(),
-        env::var_os("HOME").as_deref(),
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn standard_template_path_from(
-    xdg_data_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
-    let user_data = match xdg_data_home
-        .map(Path::new)
-        .filter(|path| path.is_absolute())
-    {
-        Some(path) => path.to_path_buf(),
-        None => Path::new(home?).join(".local/share"),
-    };
-    Some(user_data.join(TEMPLATE_RELATIVE))
 }
 
 #[cfg(windows)]
@@ -1253,11 +1150,6 @@ mod tests {
         );
         #[cfg(unix)]
         assert_eq!(app_dir_in(&cache), version.join("Godot.app"));
-        #[cfg(target_os = "linux")]
-        assert_eq!(
-            template_path_in(&cache),
-            version.join("linux_release.x86_64")
-        );
     }
 
     #[test]
@@ -1437,8 +1329,7 @@ mod tests {
         let guard = test_guard();
 
         let error =
-            install_file_artifact(&artifact, &destination, true, None, "test", None, &guard)
-                .unwrap_err();
+            install_file_artifact(&artifact, &destination, true, None, "test", &guard).unwrap_err();
         assert!(error.contains("offline"), "{error}");
         assert!(!destination.parent().unwrap().exists());
 
@@ -1452,7 +1343,6 @@ mod tests {
                 true,
                 Some(dir.path()),
                 "test",
-                None,
                 &guard
             )
             .unwrap(),
@@ -1461,8 +1351,7 @@ mod tests {
 
         fs::write(&destination, b"abd").unwrap();
         let error =
-            install_file_artifact(&artifact, &destination, true, None, "test", None, &guard)
-                .unwrap_err();
+            install_file_artifact(&artifact, &destination, true, None, "test", &guard).unwrap_err();
         assert!(error.contains("is invalid"), "{error}");
         assert_eq!(fs::read(&destination).unwrap(), b"abd");
     }
@@ -1540,88 +1429,12 @@ mod tests {
             false,
             Some(&project),
             "test",
-            None,
             &guard,
         )
         .unwrap_err();
         assert!(error.contains("missing path contains '..'"), "{error}");
         assert!(!project.join("cache").exists());
         assert!(!outside.join("missing").exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn template_prefers_standard_file_without_touching_project_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        fs::create_dir(&project).unwrap();
-        let standard = dir.path().join("standard_template");
-        fs::write(&standard, b"template").unwrap();
-        let guard = test_guard();
-
-        assert_eq!(
-            template_in(Some(&standard), false, &project, &guard, || {
-                panic!("standard template must not resolve cache root")
-            })
-            .unwrap(),
-            standard
-        );
-        assert!(!project.join(".cache").exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn template_offline_and_project_write_refusals_leave_no_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        fs::create_dir(&project).unwrap();
-        let outside_cache = dir.path().join("outside-cache");
-        let guard = test_guard();
-
-        let error =
-            template_in(None, true, &project, &guard, || Ok(outside_cache.clone())).unwrap_err();
-        assert!(error.contains("offline"), "{error}");
-        assert!(!outside_cache.exists());
-
-        let inside_cache = project.join(".cache");
-        let error =
-            template_in(None, false, &project, &guard, || Ok(inside_cache.clone())).unwrap_err();
-        assert!(error.contains("refusing to write"), "{error}");
-        assert!(!inside_cache.exists());
-
-        let destination = template_path_in(&outside_cache);
-        fs::create_dir_all(destination.parent().unwrap()).unwrap();
-        fs::write(&destination, b"corrupt").unwrap();
-        set_executable(&destination);
-        let error =
-            template_in(None, false, &project, &guard, || Ok(outside_cache.clone())).unwrap_err();
-        assert!(error.contains("is invalid"), "{error}");
-        assert_eq!(fs::read(&destination).unwrap(), b"corrupt");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn standard_template_path_matches_workspace_rules() {
-        let xdg = abs("xdg/data");
-        let home = abs("home/u");
-        let suffix = Path::new("godot")
-            .join("export_templates")
-            .join("4.8.stable")
-            .join("linux_release.x86_64");
-        assert_eq!(
-            standard_template_path_from(Some(xdg.as_os_str()), Some(home.as_os_str())).unwrap(),
-            xdg.join(&suffix)
-        );
-        assert_eq!(
-            standard_template_path_from(Some(OsStr::new("relative")), Some(home.as_os_str()))
-                .unwrap(),
-            home.join(".local/share").join(&suffix)
-        );
-        assert_eq!(
-            standard_template_path_from(None, Some(home.as_os_str())).unwrap(),
-            home.join(".local/share").join(&suffix)
-        );
-        assert!(standard_template_path_from(None, None).is_none());
     }
 
     #[cfg(unix)]

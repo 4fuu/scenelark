@@ -53,6 +53,7 @@ Engine (Godot 4.8 stable):
   sclk engine status                   # locate path; no launch/download
   sclk doctor                          # verify version and frame; no download
   sclk engine install                  # optional; --offline uses cache only
+  sclk engine install-templates        # single-threaded Web release (9.7 MB)
 
 Rendering:
   --renderer auto|gpu|software works on run, eval, play, capture and doctor.
@@ -73,7 +74,7 @@ Focused guides (all built in):
   sclk guide eval      # native GDScript body via argument or stdin
   sclk guide run       # reusable external scripts and result protocol
   sclk guide sdk       # exact bundled SDK source
-  sclk guide export    # Linux builds
+  sclk guide export    # native Godot Web and desktop exports
 
 Commands emit one JSON object on stdout, logs on stderr. Require exit 0 and
 ok:true. Help, version, guide and example print text. doctor prints one
