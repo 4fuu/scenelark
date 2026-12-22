@@ -1,12 +1,19 @@
 Render a scene and save one new PNG outside the project.
   sclk capture game frame.png
   sclk capture game frame.png --scene res://ui.tscn --steps 10
+  sclk capture game frame.png --renderer gpu
 Output JSON: {ok, scene, output, physics_steps, width, height}; output is the
 absolute published path. If application/run/main_scene is not configured, the
-error lists found scenes and tells you to rerun with --scene. Linux needs
-xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces; macOS and Windows need
-a graphical session, and Windows output paths may use a local drive such as
-C:/out/frame.png. Capture uses change_scene_to_packed with Godot's native cache
+error lists found scenes and tells you to rerun with --scene. capture renders
+with --renderer auto by default: auto prefers a native context (including
+native software) and on Linux falls back to Xvfb + Mesa software when there is
+no display or native setup fails; explicit software is Linux only, and gpu
+rejects software or an undetermined context. Linux fallback needs xvfb-run,
+Xvfb, xauth and Mesa OpenGL with a TMPDIR without spaces; macOS and Windows
+need a graphical session, and
+Windows output paths may use a local drive such as C:/out/frame.png. The engine
+is acquired on first need; --offline or SCLK_OFFLINE=1 forbids sclk downloads
+only. Capture uses change_scene_to_packed with Godot's native cache
 semantics (shared resources match a direct game run) and awaits scene_changed,
 then runs --steps physics steps (default 5) and captures the root viewport after
 drawing. It is a single frame, not GUI automation; each capture restarts the

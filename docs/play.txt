@@ -1,6 +1,12 @@
 Start from the unedited game in sclk --help (or the restored original).
-Linux needs xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces.
-macOS and Windows need a graphical session. Use new output paths outside the game.
+play renders with --renderer auto by default; --renderer auto|gpu|software
+selects a mode. auto prefers a native context (including native software) and
+on Linux falls back to Xvfb + Mesa software when there is no display or native
+setup fails; explicit software is Linux only, and gpu rejects software or an
+undetermined context. Linux fallback needs xvfb-run, Xvfb, xauth and Mesa
+OpenGL with a TMPDIR without spaces. macOS and Windows need a graphical
+session. The engine is acquired on first need; --offline or SCLK_OFFLINE=1
+forbids sclk downloads only. Use new output paths outside the game.
 
   sclk capture original play_frame.png --steps 10
   sclk example playtest > playtest.gd

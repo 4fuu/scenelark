@@ -1,5 +1,9 @@
 Use an external .gd file outside the game. res:// is the project. The script
 runs as a SceneTree, not an EditorPlugin. Pass arguments after --.
+run is headless by default; --render or --renderer auto|gpu|software enables
+rendering (see sclk guide play for renderer modes). The engine is acquired on
+first need; --offline or SCLK_OFFLINE=1 forbids sclk downloads only. Options
+after -- go to the script, not sclk.
 
 Example probe.gd (copy the lines from # BEGIN to # END verbatim):
 # BEGIN probe.gd

@@ -21,6 +21,9 @@ verbatim, so multiline text is not rewritten. Escaped newlines like "\n" are als
 safe. Generated task.gd starts your body at line 3: subtract 2 from task.gd line
 numbers in diagnostics. Runtime snippets use sdk.load_runtime_scene() so shared
 resources match a direct game run; sdk.load_scene() keeps deep refresh for edits.
-Use --render for GPU resources and sclk guide run for full scripts or custom exit
-protocols. Project scripts: sclk api --project game. Native APIs: sclk api
-AnimationPlayer --search play.
+eval is headless by default. --render (auto) or --renderer auto|gpu|software
+enables rendering for GPU resources; software is Linux only, and gpu rejects
+software or an undetermined context. The engine is acquired on first need;
+--offline or SCLK_OFFLINE=1 forbids sclk downloads only. Use sclk guide run for
+full scripts or custom exit protocols. Project scripts: sclk api --project game.
+Native APIs: sclk api AnimationPlayer --search play.
