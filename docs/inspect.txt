@@ -22,8 +22,10 @@ scenes and tells you to rerun with --scene. A missing node error suggests
 Off-tree mode (default) instantiates the scene without adding it to the tree, so
 _ready and gameplay do not run. Instantiation still runs constructors, _init and
 property getters/setters, so it is not guaranteed side-effect-free or read-only.
-Runtime mode uses change_scene_to_packed and awaits scene_changed, so _ready
-changes, current_scene and runtime children are visible.
+Runtime mode uses change_scene_to_packed, awaits scene_changed and loads with
+Godot's native cache semantics, so _ready changes, current_scene, runtime
+children and shared resources match a direct game run. Off-tree saved mode uses
+sdk.load_scene() deep refresh so saved edits are visible.
 Run sclk import before inspecting scenes with imported assets.
 
 Properties are editor-visible values. Objects show resource paths or node paths,

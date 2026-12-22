@@ -39,7 +39,11 @@ func _initialize() -> void:
 			% path
 		)
 		return
-	var packed: PackedScene = sdk.load_scene(path)
+	var packed: PackedScene
+	if mode == "runtime":
+		packed = sdk.load_runtime_scene(path)
+	else:
+		packed = sdk.load_scene(path)
 	if packed == null:
 		sdk.fail(self, "cannot load scene: " + path)
 		return

@@ -17,7 +17,7 @@ current_scene; prefer change_scene_to_packed, check the returned Error, then
 await scene_changed:
 
 sclk eval game <<'GD'
-var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+var err = change_scene_to_packed(sdk.load_runtime_scene("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))
     return
@@ -31,7 +31,11 @@ return {"scene": String(current_scene.name), "methods": methods, "x": player.pos
 GD
 
 For other games replace the scene and node paths. Call a script method on the
-live node after scene_changed. sdk.click(self, Vector2(80, 40)) injects a mouse
-click; await it. Use await sdk.capture_image(self) after input and check both
-state and pixels. Hold and release every key you press. sclk inspect game
---runtime reports live state without writing a script.
+live node after scene_changed. Runtime snippets use sdk.load_runtime_scene() so
+shared resources stay shared like a direct game run; sdk.load_scene() keeps deep
+refresh for editing. sdk.click(self, Vector2(80, 40)) dispatches mouse motion,
+press and release through Input so both GUI controls and Input polling/actions
+observe one click; await it. It does not move the OS cursor. Use
+await sdk.capture_image(self) after input and check both state and pixels. Hold
+and release every key you press. sclk inspect game --runtime reports live state
+without writing a script.

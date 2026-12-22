@@ -25,10 +25,19 @@ static func fail(tree: SceneTree, message: String) -> void:
 	_finish(tree, {"ok": false, "error": detail})
 
 
+## Load a PackedScene with deep cache refresh for editing and post-save reloads.
+## Use load_runtime_scene() for runtime scenes that share resources with autoloads.
 static func load_scene(path: String) -> PackedScene:
 	if path.is_empty():
 		return null
 	return ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+
+
+## Load a PackedScene with Godot's default cache semantics for runtime use.
+static func load_runtime_scene(path: String) -> PackedScene:
+	if path.is_empty():
+		return null
+	return ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REUSE) as PackedScene
 
 
 static func find_node(root: Node, path: String) -> Node:
@@ -67,18 +76,23 @@ static func release_key(keycode: Key) -> void:
 	_send_key(keycode, false)
 
 
+## Dispatch a synthetic mouse move, press and release through Input so GUI
+## controls and Input polling/actions observe one click. Does not move the OS cursor.
 static func click(tree: SceneTree, position: Vector2, button: MouseButton = MOUSE_BUTTON_LEFT) -> void:
 	var motion := InputEventMouseMotion.new()
 	motion.position = position
 	motion.global_position = position
-	tree.root.push_input(motion, true)
+	Input.parse_input_event(motion)
+	Input.flush_buffered_events()
+	await tree.process_frame
 	for pressed in [true, false]:
 		var event := InputEventMouseButton.new()
 		event.position = position
 		event.global_position = position
 		event.button_index = button
 		event.pressed = pressed
-		tree.root.push_input(event, true)
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
 		await tree.process_frame
 
 
