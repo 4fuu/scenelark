@@ -1,0 +1,12 @@
+extends SceneTree
+
+var sdk = load(OS.get_environment("SCLK_SDK"))
+
+func _initialize():
+    _start.call_deferred()
+
+func _start():
+    var value = await _eval()
+    sdk.succeed(self, {"value": value})
+
+func _eval():

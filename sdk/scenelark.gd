@@ -67,6 +67,21 @@ static func release_key(keycode: Key) -> void:
 	_send_key(keycode, false)
 
 
+static func click(tree: SceneTree, position: Vector2, button: MouseButton = MOUSE_BUTTON_LEFT) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = position
+	motion.global_position = position
+	tree.root.push_input(motion, true)
+	for pressed in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = position
+		event.global_position = position
+		event.button_index = button
+		event.pressed = pressed
+		tree.root.push_input(event, true)
+		await tree.process_frame
+
+
 static func wait_physics_steps(tree: SceneTree, steps: int) -> void:
 	if tree == null or steps <= 0:
 		return
@@ -243,26 +258,35 @@ static func _finish(tree: SceneTree, outcome: Dictionary) -> void:
 	tree.quit(0)
 
 
+static func _local_root(path: String) -> String:
+	if OS.get_name() == "Windows":
+		if path.length() >= 3 and path.substr(1, 2) == ":/" and path[0].to_lower() >= "a" and path[0].to_lower() <= "z":
+			return path.left(3)
+		return ""
+	return "/" if path.begins_with("/") else ""
+
+
 static func _resolve_result_path(path: String) -> Dictionary:
 	if path.is_empty():
 		return {"error": "SCLK_RESULT is not set", "path": ""}
-	if not path.begins_with("/"):
+	var base := _local_root(path)
+	if base.is_empty():
+		if OS.get_name() == "Windows":
+			return {"error": "SCLK_RESULT must use a local drive path", "path": ""}
 		return {"error": "SCLK_RESULT must be an absolute Linux path: " + path, "path": ""}
 	if path.contains("\\"):
 		return {"error": "SCLK_RESULT must not contain backslashes: " + path, "path": ""}
 	if path.ends_with("/"):
 		return {"error": "SCLK_RESULT must name a file: " + path, "path": ""}
-	var parts := path.split("/", false)
+	var parts := path.trim_prefix(base).split("/", false)
 	for part in parts:
 		if part == "." or part == "..":
 			return {"error": "SCLK_RESULT must not contain . or .. components: " + path, "path": ""}
 	var parent_parts := parts.slice(0, parts.size() - 1)
-	var parent_error := _check_existing_dir(parent_parts, "SCLK_RESULT")
+	var parent_error := _check_existing_dir(parent_parts, "SCLK_RESULT", base)
 	if not parent_error.is_empty():
 		return {"error": parent_error, "path": ""}
-	var parent_path := "/"
-	if parent_parts.size() > 0:
-		parent_path = "/" + "/".join(parent_parts)
+	var parent_path := base + "/".join(parent_parts)
 	var name := parts[parts.size() - 1]
 	var target := parent_path.path_join(name)
 	var project_dir := _normalized_project_dir()
@@ -281,8 +305,7 @@ static func _resolve_result_path(path: String) -> Dictionary:
 	return {"error": "", "path": target}
 
 
-static func _check_existing_dir(parts: PackedStringArray, label: String) -> String:
-	var current := "/"
+static func _check_existing_dir(parts: PackedStringArray, label: String, current: String) -> String:
 	for part in parts:
 		var parent := DirAccess.open(current)
 		if parent == null:
@@ -296,13 +319,14 @@ static func _check_existing_dir(parts: PackedStringArray, label: String) -> Stri
 
 
 static func _check_project_path(project_dir: String, label: String) -> String:
-	if not project_dir.begins_with("/") or project_dir.contains("\\"):
+	var base := _local_root(project_dir)
+	if base.is_empty() or project_dir.contains("\\"):
 		return label + " cannot be validated against ambiguous project path: " + project_dir
-	var parts := project_dir.split("/", false)
+	var parts := project_dir.trim_prefix(base).split("/", false)
 	for part in parts:
 		if part == "." or part == "..":
 			return label + " cannot be validated against ambiguous project path: " + project_dir
-	return _check_existing_dir(parts, label)
+	return _check_existing_dir(parts, label, base)
 
 
 static func _normalized_project_dir() -> String:

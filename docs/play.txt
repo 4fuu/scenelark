@@ -1,0 +1,15 @@
+Start from the unedited game in sclk --help (or the restored original).
+Linux needs xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces.
+macOS and Windows need a graphical session. Use new output paths outside the game.
+
+  sclk capture original frame.png --steps 10
+  sclk example playtest > playtest.gd
+  sclk play original playtest.gd -- "$PWD/right" right
+  sclk play original playtest.gd -- "$PWD/idle" idle
+
+Compare before.png and after.png. Right moves x=100 to 160; idle stays at 100.
+This example assumes the demo layout and POSIX paths. For other games, load
+your scene with sdk.load_scene(path).instantiate(), add it to root and wait
+for process_frame. Use sdk.press_key(KEY_RIGHT), await sdk.wait_physics_steps(self, 30),
+then sdk.release_key(KEY_RIGHT). For UI clicks use sdk.click(self, Vector2(80, 40))
+with await. Use await sdk.capture_image(self) after input. Check both state and pixels.

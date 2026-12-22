@@ -13,7 +13,8 @@ const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 #[command(
     name = "sclk",
     version,
-    about = "Run an external GDScript against a Godot project",
+    about = "Inspect, edit and playtest Godot 4.8 projects from the terminal",
+    after_help = include_str!("../docs/start.txt"),
     propagate_version = true,
     color = clap::ColorChoice::Never
 )]
@@ -24,6 +25,64 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Read the offline workflow, or a focused recipe (plain text)
+    Guide {
+        #[arg(value_enum)]
+        topic: Option<Topic>,
+    },
+    /// Print a complete external GDScript to stdout, e.g. sclk example create > create.gd
+    Example {
+        #[arg(value_enum)]
+        name: Example,
+    },
+    /// Search installed Godot classes or inspect a class's members, without loading your game
+    #[command(
+        after_help = "sclk api --search camera\nsclk api Camera3D\nsclk api Camera3D --search position   (includes inherited members)"
+    )]
+    Api {
+        #[arg(required_unless_present = "search")]
+        class: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// Import assets and global classes in place (writes caches and sidecars)
+    Import {
+        project: PathBuf,
+        #[arg(long, default_value = "300", value_parser = parse_timeout)]
+        timeout: Duration,
+    },
+    /// Inspect a saved scene's hierarchy or one node's properties without running gameplay
+    Inspect {
+        project: PathBuf,
+        /// res:// path (default: project main scene)
+        #[arg(long, default_value = "")]
+        scene: String,
+        /// Path relative to the root, e.g. Player/Sprite2D or .
+        #[arg(long, default_value = "")]
+        node: String,
+    },
+    /// Run a scene and save a new PNG outside the project
+    Capture {
+        project: PathBuf,
+        output: PathBuf,
+        /// res:// path (default: project main scene)
+        #[arg(long, default_value = "")]
+        scene: String,
+        /// Physics steps before capture
+        #[arg(long, default_value_t = 5)]
+        steps: u32,
+    },
+    /// Run a GDScript function body; return a JSON-compatible value (see sclk guide eval)
+    #[command(after_help = include_str!("../docs/eval.txt"))]
+    Eval {
+        project: PathBuf,
+        /// GDScript body, or omit to read from stdin
+        code: Option<String>,
+        #[arg(long)]
+        render: bool,
+        #[arg(long, default_value = DEFAULT_TIMEOUT, value_parser = parse_timeout)]
+        timeout: Duration,
+    },
     /// Inspect the selected editor or install the pinned editor
     #[command(subcommand)]
     Engine(Engine),
@@ -48,9 +107,28 @@ pub enum Command {
         output: PathBuf,
     },
     /// Run one external SceneTree script against a Godot project
+    #[command(after_help = include_str!("../docs/run.txt"))]
     Run(Run),
     /// Run an external SceneTree script with rendering enabled
+    #[command(after_help = include_str!("../docs/run.txt"))]
     Play(Run),
+}
+
+#[derive(Debug, Clone, clap::ValueEnum)]
+pub enum Topic {
+    Eval,
+    Run,
+    Edit,
+    Play,
+    Export,
+    Sdk,
+}
+
+#[derive(Debug, Clone, clap::ValueEnum)]
+pub enum Example {
+    Create,
+    Edit,
+    Playtest,
 }
 
 #[derive(Debug, Subcommand)]

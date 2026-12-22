@@ -1,0 +1,13 @@
+{
+    "version": "$version",
+    "description": "Run external GDScript against standard Godot projects",
+    "homepage": "https://github.com/4fuu/scenelark",
+    "license": "Unknown",
+    "architecture": {
+        "64bit": {
+            "url": "$windows_url",
+            "hash": "$windows_hash"
+        }
+    },
+    "bin": "sclk.exe"
+}

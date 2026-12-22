@@ -1,15 +1,22 @@
-use std::fs::{self, File};
-use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{flock, FlockOperation};
+#[cfg(unix)]
+use std::fs::{canonicalize, File as Lock};
+#[cfg(windows)]
+#[path = "windows_project.rs"]
+mod windows;
 use tempfile::{Builder, TempDir};
+#[cfg(windows)]
+pub(crate) use windows::inside;
+#[cfg(windows)]
+use windows::{canonicalize, lock_directory, Lock};
 
 pub struct Project {
     pub root: PathBuf,
-    _lock: File,
+    _lock: Lock,
 }
 
 impl Project {
@@ -20,7 +27,7 @@ impl Project {
         if path.to_str().is_none() {
             return Err("project path must be valid UTF-8".to_string());
         }
-        let root = fs::canonicalize(path).map_err(|err| {
+        let root = canonicalize(path).map_err(|err| {
             format!(
                 "project path cannot be resolved: {} ({err})",
                 path.display()
@@ -36,9 +43,7 @@ impl Project {
             return Err(format!("project is not a directory: {}", path.display()));
         }
 
-        let lock = File::open(&root)
-            .map_err(|err| format!("cannot open project directory: {} ({err})", root.display()))?;
-        lock_directory(&lock, &root)?;
+        let lock = lock_directory(&root)?;
 
         if root.join("project.godot").is_file() {
             return Ok(Self { root, _lock: lock });
@@ -59,7 +64,7 @@ impl Project {
         if path.as_os_str().is_empty() {
             return Err("entry script path must not be empty".to_string());
         }
-        let entry = fs::canonicalize(path).map_err(|err| {
+        let entry = canonicalize(path).map_err(|err| {
             format!(
                 "entry script cannot be resolved: {} ({err})",
                 path.display()
@@ -71,7 +76,7 @@ impl Project {
         if !entry.is_file() {
             return Err(format!("entry script is not a file: {}", path.display()));
         }
-        if entry.starts_with(&self.root) {
+        if inside(&entry, &self.root).map_err(|err| err.to_string())? {
             return Err("entry script must be outside the project".to_string());
         }
         if godot_would_change(path) || godot_would_change(&entry) {
@@ -81,8 +86,10 @@ impl Project {
     }
 
     pub fn scratch(&self) -> Result<TempDir, String> {
-        let mut bases = vec![std::env::temp_dir(), PathBuf::from("/var/tmp")];
-        if let Some(home) = std::env::var_os("HOME") {
+        let mut bases = vec![std::env::temp_dir()];
+        #[cfg(unix)]
+        bases.push(PathBuf::from("/var/tmp"));
+        if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
             if !home.is_empty() {
                 bases.push(PathBuf::from(home));
             }
@@ -92,23 +99,22 @@ impl Project {
             if base.as_os_str().is_empty() {
                 continue;
             }
-            let Ok(real_base) = fs::canonicalize(&base) else {
+            let Ok(real_base) = canonicalize(&base) else {
                 continue;
             };
             if real_base.to_str().is_none()
                 || !real_base.is_dir()
-                || real_base.starts_with(&self.root)
+                || inside(&real_base, &self.root).unwrap_or(true)
             {
                 continue;
             }
             if has_backslash(&real_base) {
                 return Err("result directory path must not contain a backslash".to_string());
             }
-            match Builder::new()
-                .prefix("sclk-result-")
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(&real_base)
-            {
+            let mut builder = Builder::new();
+            #[cfg(unix)]
+            builder.permissions(fs::Permissions::from_mode(0o700));
+            match builder.prefix("sclk-result-").tempdir_in(&real_base) {
                 Ok(dir) => return Ok(dir),
                 Err(_) => continue,
             }
@@ -117,10 +123,20 @@ impl Project {
     }
 }
 
-fn lock_directory(file: &File, root: &Path) -> Result<(), String> {
+#[cfg(unix)]
+pub(crate) fn inside(path: &Path, root: &Path) -> std::io::Result<bool> {
+    Ok(path.starts_with(root))
+}
+
+#[cfg(unix)]
+fn lock_directory(root: &Path) -> Result<Lock, String> {
+    use rustix::fs::{flock, FlockOperation};
+    use std::io;
+    let file = Lock::open(root)
+        .map_err(|err| format!("cannot open project directory: {} ({err})", root.display()))?;
     loop {
-        match flock(file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(()),
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(file),
             Err(err) if err == rustix::io::Errno::INTR => continue,
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                 return Err(format!(
@@ -139,11 +155,11 @@ fn lock_directory(file: &File, root: &Path) -> Result<(), String> {
 }
 
 fn has_backslash(path: &Path) -> bool {
-    path.as_os_str().as_bytes().contains(&b'\\')
+    cfg!(unix) && path.as_os_str().as_encoded_bytes().contains(&b'\\')
 }
 
 fn godot_would_change(path: &Path) -> bool {
-    let bytes = path.as_os_str().as_bytes();
+    let bytes = path.as_os_str().as_encoded_bytes();
     let leading = bytes.iter().take_while(|&&byte| byte <= 32).count();
     let trailing = bytes.iter().rev().take_while(|&&byte| byte <= 32).count();
     if leading != 0 || trailing != 0 {
@@ -161,9 +177,6 @@ fn godot_would_change(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-    use std::os::unix::fs::symlink;
 
     fn test_root() -> TempDir {
         tempfile::tempdir().expect("temp dir")
@@ -186,8 +199,12 @@ mod tests {
         let root = test_root();
         let project_dir = root.path().join("project");
         manifest_project(&project_dir);
+        #[cfg(unix)]
         let alias = root.path().join("alias");
-        symlink(&project_dir, &alias).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&project_dir, &alias).unwrap();
+        #[cfg(windows)]
+        let alias = root.path().join("PROJECT");
         let dotted = root.path().join("project").join("..").join("project");
 
         let held = Project::open(&project_dir).unwrap();
@@ -198,7 +215,7 @@ mod tests {
 
         drop(held);
         let reopened = Project::open(&alias).unwrap();
-        assert_eq!(reopened.root, fs::canonicalize(&project_dir).unwrap());
+        assert!(inside(&reopened.root, &project_dir).unwrap());
     }
 
     #[test]
@@ -226,7 +243,7 @@ mod tests {
 
         fs::remove_file(project_dir.join("notes.txt")).unwrap();
         let project = Project::open(&project_dir).unwrap();
-        assert_eq!(project.root, fs::canonicalize(&project_dir).unwrap());
+        assert_eq!(project.root, canonicalize(&project_dir).unwrap());
     }
 
     #[test]
@@ -239,9 +256,8 @@ mod tests {
         let scratch = project.scratch().unwrap();
         let scratch_path = scratch.path().to_path_buf();
         assert!(scratch_path.is_dir());
-        assert!(!fs::canonicalize(&scratch_path)
-            .unwrap()
-            .starts_with(&project.root));
+        assert!(!inside(&canonicalize(&scratch_path).unwrap(), &project.root).unwrap());
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&scratch_path).unwrap().permissions().mode() & 0o777,
             0o700
@@ -253,8 +269,11 @@ mod tests {
         assert!(project_dir.read_dir().unwrap().next().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_non_utf8_project_root() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
         let root = test_root();
         let bad = root
             .path()

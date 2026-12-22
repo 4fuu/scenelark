@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,8 +11,15 @@ use std::time::Duration;
 use regex::Regex;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
-use tokio::signal::unix::Signal;
+#[cfg(unix)]
+use tokio::signal::unix::{Signal as Interrupt, Signal as Terminate};
+#[cfg(windows)]
+use tokio::signal::windows::{CtrlBreak as Terminate, CtrlC as Interrupt};
 use tokio::task::{JoinError, JoinSet};
+
+#[cfg(windows)]
+#[path = "windows_job.rs"]
+mod windows_job;
 
 const ADJACENT_DIAGNOSTIC_LINES: usize = 32;
 const MAX_DIAGNOSTIC_LINE: usize = 64 * 1024;
@@ -204,16 +212,30 @@ fn writer_loop(rx: Receiver<Vec<u8>>, state: Arc<WriterState>) {
     state.done.store(true, Ordering::SeqCst);
 }
 
-pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
-    let mut cmd = cmd;
+fn signals() -> std::io::Result<(Interrupt, Terminate)> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok((
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::terminate())?,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_c};
+        Ok((ctrl_c()?, ctrl_break()?))
+    }
+}
+
+pub async fn execute(mut cmd: Command, timeout: Duration) -> Result<(), Failure> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
 
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .map_err(|error| Failure::Error(format!("failed to install signal handler: {error}")))?;
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    let (mut sigint, mut sigterm) = signals()
         .map_err(|error| Failure::Error(format!("failed to install signal handler: {error}")))?;
 
     let (writer_tx, writer_rx) = sync_channel::<Vec<u8>>(QUEUE_CHUNKS);
@@ -224,9 +246,15 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
         .spawn(move || writer_loop(writer_rx, thread_state))
         .map_err(|error| Failure::Error(format!("failed to start output writer: {error}")))?;
 
+    #[cfg(windows)]
+    let (mut child, job) = windows_job::spawn(&mut cmd).map_err(|error| {
+        Failure::Error(format!("failed to start Godot in a Windows job: {error}"))
+    })?;
+    #[cfg(unix)]
     let mut child = cmd
         .spawn()
         .map_err(|error| Failure::Error(format!("failed to start Godot: {error}")))?;
+    #[cfg(unix)]
     let pgid = child.id().expect("spawned child has a pid") as i32;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -252,8 +280,10 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
         _ = sigterm.recv() => Outcome::Signal(libc::SIGTERM),
     };
 
-    let signalled = kill_group(pgid);
-    if cfg!(target_os = "macos") && signalled {
+    #[cfg(windows)]
+    drop(job);
+    #[cfg(unix)]
+    if kill_group(pgid) && cfg!(target_os = "macos") {
         // Darwin can miss a descendant mid-spawn during the first group signal.
         tokio::time::sleep(Duration::from_millis(5)).await;
         kill_group(pgid);
@@ -290,6 +320,7 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
     let status = status
         .expect("exited child has a status")
         .map_err(|error| Failure::Error(format!("failed to wait for Godot: {error}")))?;
+    #[cfg(unix)]
     if let Some(signal) = status.signal() {
         return Err(Failure::Error(format!(
             "Godot terminated by signal {signal}"
@@ -357,6 +388,7 @@ async fn send_chunk(sender: &SyncSender<Vec<u8>>, bytes: &[u8]) -> Result<(), Fa
     }
 }
 
+#[cfg(unix)]
 fn kill_group(pgid: i32) -> bool {
     pgid > 0 && unsafe { libc::kill(-pgid, libc::SIGKILL) == 0 }
 }
@@ -372,7 +404,7 @@ fn join_failure(joined: Result<Result<(), Failure>, JoinError>) -> Option<Failur
     }
 }
 
-async fn pending_signal(sigint: &mut Signal, sigterm: &mut Signal) -> Option<i32> {
+async fn pending_signal(sigint: &mut Interrupt, sigterm: &mut Terminate) -> Option<i32> {
     tokio::select! {
         biased;
         _ = sigint.recv() => Some(libc::SIGINT),
@@ -385,8 +417,8 @@ async fn drain_readers(
     readers: &mut JoinSet<Result<(), Failure>>,
     scanner: &Arc<Mutex<DiagnosticScanner>>,
     writer: &Arc<WriterState>,
-    sigint: &mut Signal,
-    sigterm: &mut Signal,
+    sigint: &mut Interrupt,
+    sigterm: &mut Terminate,
 ) -> Result<(), Failure> {
     let mut failure = None;
     let mut outcome = Ok(());
@@ -449,9 +481,12 @@ fn engine_error(scanner: &Arc<Mutex<DiagnosticScanner>>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::Path;
+    #[cfg(unix)]
     use std::time::Instant;
 
+    #[cfg(unix)]
     use tempfile::tempdir;
 
     fn scanner_for(bytes: &[u8]) -> DiagnosticScanner {
@@ -461,6 +496,7 @@ mod tests {
         scanner
     }
 
+    #[cfg(unix)]
     fn quote(path: &Path) -> String {
         format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
     }
@@ -570,6 +606,7 @@ mod tests {
         assert!(!scanner.has_line());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_scans_only_stderr() {
         let mut cmd = Command::new("sh");
@@ -579,6 +616,7 @@ mod tests {
         assert_eq!(execute(cmd, Duration::from_secs(5)).await, Ok(()));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_reports_engine_error() {
         let mut cmd = Command::new("sh");
@@ -592,6 +630,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn normal_exit_kills_descendant_holding_pipes() {
         let dir = tempdir().expect("tempdir");
@@ -610,6 +649,28 @@ mod tests {
         assert!(!late.exists());
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_job_closes_descendant_pipes_and_enforces_timeout() {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args([
+            "/d",
+            "/c",
+            "start",
+            "/b",
+            "ping.exe",
+            "-n",
+            "10",
+            "127.0.0.1",
+        ]);
+        assert_eq!(execute(cmd, Duration::from_secs(5)).await, Ok(()));
+
+        let mut cmd = Command::new("ping.exe");
+        cmd.args(["-n", "10", "127.0.0.1"]);
+        let error = execute(cmd, Duration::from_millis(200)).await.unwrap_err();
+        assert!(matches!(error, Failure::Error(message) if message.contains("timed out after")));
+    }
+
     #[tokio::test]
     async fn reader_panic_is_reported_as_failure() {
         let mut readers = JoinSet::new();
@@ -617,10 +678,7 @@ mod tests {
         let scanner = Arc::new(Mutex::new(DiagnosticScanner::default()));
         let writer = Arc::new(WriterState::default());
         writer.done.store(true, Ordering::SeqCst);
-        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .expect("sigint");
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("sigterm");
+        let (mut sigint, mut sigterm) = signals().unwrap();
         let result =
             drain_readers(&mut readers, &scanner, &writer, &mut sigint, &mut sigterm).await;
         assert!(matches!(

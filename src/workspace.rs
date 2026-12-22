@@ -1,13 +1,10 @@
-use crate::engine;
 use crate::project::Project;
-use crate::supervisor::{self, Failure};
+use crate::supervisor::Failure;
 use crate::tree::{copy_project, Cancellation, Output};
 use serde_json::json;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
 use std::path::Path;
-use std::time::Duration;
 
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
@@ -28,7 +25,7 @@ pub fn init(path: &Path) -> Result<String, Failure> {
             .canonicalize()?
             .join(name)
             .to_str()
-            .is_none_or(|s| s.contains('\\'))
+            .is_none_or(|s| cfg!(unix) && s.contains('\\'))
         {
             return Err(Failure::Error(
                 "expected a UTF-8 project path without backslashes".into(),
@@ -62,7 +59,18 @@ pub fn duplicate(source: &Path, destination: &Path) -> Result<String, Failure> {
     Ok(json!({"ok": true, "output": path}).to_string())
 }
 
+#[cfg(windows)]
+pub async fn export(_: &Path, _: &str, _: &Path) -> Result<String, Failure> {
+    Err(Failure::Error("export is only supported on Linux".into()))
+}
+
+#[cfg(unix)]
 pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<String, Failure> {
+    use crate::{engine, supervisor};
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
     if preset.is_empty()
         || preset.starts_with('-')
         || preset.trim() != preset

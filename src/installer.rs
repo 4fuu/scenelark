@@ -3,6 +3,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -120,6 +121,7 @@ fn inspect(path: &Path, expected_sha256: &str) -> Result<InstallState, String> {
     if !metadata.file_type().is_file() {
         return Ok(InstallState::Invalid("not a regular file".into()));
     }
+    #[cfg(unix)]
     if metadata.permissions().mode() & 0o100 == 0 {
         return Ok(InstallState::Invalid("not executable".into()));
     }
@@ -160,6 +162,7 @@ fn download_and_publish(path: &Path) -> Result<PathBuf, String> {
     extract(&archive, binary.path())?;
     verify_sha256(binary.path(), BINARY_SHA256)
         .map_err(|error| format!("extracted Godot binary failed verification: {error}"))?;
+    #[cfg(unix)]
     binary
         .as_file()
         .set_permissions(fs::Permissions::from_mode(0o755))
@@ -255,7 +258,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::ffi::OsString;

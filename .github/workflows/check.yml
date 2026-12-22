@@ -1,5 +1,5 @@
 name: Check and package
-on: [push, pull_request]
+on: [push, pull_request, workflow_call]
 permissions:
   contents: read
 
@@ -17,6 +17,7 @@ jobs:
       - run: python3 tests/verify.py
       - run: cargo build --release --locked
       - run: tar -czf sclk-linux-x86_64.tar.gz -C target/release sclk
+      - run: bash tests/install.sh sclk-linux-x86_64.tar.gz
       - run: bash tests/package.sh sclk-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
@@ -37,3 +38,19 @@ jobs:
         with:
           name: sclk-macos-arm64
           path: sclk-macos-arm64.tar.gz
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - shell: pwsh
+        run: |
+          Compress-Archive target/x86_64-pc-windows-msvc/release/sclk.exe sclk-windows-x64.zip
+          Expand-Archive sclk-windows-x64.zip "$env:RUNNER_TEMP/package"
+          python tests/smoke-install.py "$env:RUNNER_TEMP/package/sclk.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sclk-windows-x64
+          path: sclk-windows-x64.zip

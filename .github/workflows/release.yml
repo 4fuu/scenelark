@@ -1,0 +1,60 @@
+name: Release
+on: workflow_dispatch
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          version=$(python3 scripts/release.py validate)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: validate
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    needs: [validate, check]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the tested archives and generated package definitions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          python3 scripts/release.py stage artifacts release
+          (cd release && sha256sum -c SHA256SUMS)
+          jq -e . release/sclk.json >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          tags=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [[ -n "$tags" ]]; then
+            echo "Tag v$VERSION already exists; use a new revision" >&2
+            exit 1
+          fi
+          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" \
+            --title "Scenelark $VERSION" --generate-notes
+
+  smoke:
+    needs: [validate, publish]
+    uses: ./.github/workflows/smoke-installers.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}

@@ -1,0 +1,18 @@
+class Sclk < Formula
+  desc "Run external GDScript against standard Godot projects"
+  homepage "https://github.com/4fuu/scenelark"
+  url "$macos_url"
+  version "$version"
+  sha256 "$macos_hash"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  def install
+    bin.install "sclk"
+  end
+
+  test do
+    assert_equal "sclk #{version}", shell_output("#{bin}/sclk --version").strip
+  end
+end

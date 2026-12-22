@@ -1,0 +1,17 @@
+Pass a GDScript function body, not an expression. self is a fresh SceneTree;
+sdk is preloaded. Use return, not quit or sdk.succeed. JSON result: {ok,value}.
+Convert vectors to arrays and objects to fields. A returned false is a value;
+use push_error("reason") and return for a failed assertion. No sandbox or rollback.
+
+  sclk eval game 'return ProjectSettings.get_setting("application/run/main_scene")'
+sclk eval game <<'GD'
+var packed = sdk.load_scene("res://main.tscn")
+var scene = packed.instantiate()
+root.add_child(scene)
+await sdk.wait_physics_steps(self, 3)
+return scene.get_child_count()
+GD
+
+Start the first line of the body at column 1. Use --render for GPU resources.
+Search native APIs with sclk api AnimationPlayer --search play. For top-level
+functions, classes, or a custom exit protocol, use sclk guide run instead.

@@ -1,0 +1,8 @@
+Linux x86-64 only. Install the matching Godot 4.8 release template. Configure
+a Linux preset in export_presets.cfg with a separate PCK, then run:
+
+  sclk export game --preset Linux --output build
+
+Use a new output directory outside the game. Export runs on a disposable copy.
+Keep the executable and its PCK together. Launch the result independently to
+verify startup. Do not put automation scripts under res://, even as symlinks.

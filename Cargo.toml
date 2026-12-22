@@ -1,6 +1,6 @@
 [package]
 name = "sclk"
-version = "0.1.0"
+version = "2026.1222.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Run external GDScript against standard Godot projects"
@@ -10,10 +10,19 @@ publish = false
 clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
 regex = "1"
-rustix = { version = "1", features = ["fs"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
 signal-hook = "0.3"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "time"] }
 which = "8"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading",
+] }

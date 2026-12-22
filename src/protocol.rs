@@ -1,22 +1,27 @@
 use std::fs::OpenOptions;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde_json::Value;
 
 pub fn read_result(path: &Path) -> Result<String, String> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                "result file was not written".to_owned()
-            } else {
-                format!("cannot read result file: {err}")
-            }
-        })?;
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.read(true).open(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "result file was not written".to_owned()
+        } else {
+            format!("cannot read result file: {err}")
+        }
+    })?;
 
     let metadata = file
         .metadata()
@@ -51,9 +56,7 @@ pub fn read_result(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CString;
     use std::fs;
-    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
     use tempfile::tempdir;
@@ -118,8 +121,11 @@ mod tests {
         assert!(error.contains("result"), "{error}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_special_files_without_blocking() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
         let dir = tempdir().unwrap();
         let fifo = dir.path().join("result.fifo");
         let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();

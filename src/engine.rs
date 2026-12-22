@@ -10,12 +10,20 @@ pub fn editor() -> Result<PathBuf, String> {
             None => "godot".into(),
         },
     };
-    which::which(&name).map_err(|_| {
+    let path = which::which(&name).map_err(|_| {
         format!(
             "Godot binary not found: {} (set GODOT_BIN or add it to PATH)",
             name.to_string_lossy()
         )
-    })
+    })?;
+    #[cfg(windows)]
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("set GODOT_BIN to the native Windows Godot editor .exe".into());
+    }
+    Ok(path)
 }
 
 pub fn command(render: bool) -> Result<Command, String> {
@@ -53,7 +61,13 @@ pub fn command(render: bool) -> Result<Command, String> {
         headless
     };
     for (name, _) in env::vars_os() {
-        if name.as_encoded_bytes().starts_with(b"SCLK_") {
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b"SCLK_")
+            || (cfg!(windows)
+                && bytes
+                    .get(..5)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"SCLK_")))
+        {
             command.env_remove(name);
         }
     }
