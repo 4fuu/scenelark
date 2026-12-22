@@ -5,25 +5,13 @@
   </picture>
 </p>
 
-Scenelark lets coding agents inspect, edit and playtest standard Godot 4.8 projects from the terminal.
+Scenelark runs native GDScript against standard Godot 4.8 projects from the terminal. Coding agents and developers can inspect saved or runtime scenes, discover engine and project scripts, edit and save scenes, evaluate GDScript, capture frames and playtest with real input, without a plugin, daemon or project dependency. Scripts are ordinary external `extends SceneTree` GDScript files, so the game remains a standard Godot project.
 
-Start with `sclk --help`; `sclk guide` and `sclk example` provide focused recipes and complete scripts embedded in the binary.
+The binary embeds its guides and complete examples: start with `sclk --help`, `sclk guide`, and `sclk example`. Result commands print one JSON object on stdout and forward Godot logs to stderr; require exit 0 and `"ok":true`.
 
-Use trusted projects and scripts only. Take a snapshot first and keep other writers out; failed edits persist.
+Use trusted projects and scripts only. Take a snapshot before edits or imports and keep the Godot editor closed; failed writes persist.
 
 ## Install
-
-If no release has been published yet, build from source:
-
-```sh
-cargo build --release --locked
-export PATH="$PWD/target/release:$PATH"
-sclk --help
-```
-
-Requires Rust 1.85 or newer. On first use, `sclk` uses a nonempty `GODOT_BIN`, a verified managed cache, or a compatible [Godot 4.8 stable editor](https://github.com/godotengine/godot/releases/tag/4.8-stable) on `PATH`; if none is available, it downloads and verifies the official editor for Linux x86-64, macOS arm64 or Windows x86-64. `sclk doctor` verifies the version and reads a frame without downloading, `sclk engine status` only locates the selected path (a managed cache is still SHA-256 checked), and `sclk engine install` installs explicitly. `--offline` or `SCLK_OFFLINE=1` forbids downloads by `sclk` only. `cargo install --locked --path .` also works. See [installation](docs/installation.md) for cache roots and download tools.
-
-After a release is published, install with the Linux script, Homebrew on Apple Silicon, or Scoop on Windows x64.
 
 Linux x86-64:
 
@@ -47,11 +35,11 @@ scoop bucket add scenelark https://github.com/4fuu/scenelark
 scoop install scenelark/sclk
 ```
 
-Each archive contains `sclk` and `LICENSE`, not Godot. See [installation](docs/installation.md) for verification and version pinning, and [releasing sclk](docs/release.md) for the release flow.
+Each archive contains `sclk` and `LICENSE`, not Godot; the first command that needs an editor acquires and verifies Godot 4.8 automatically unless a compatible editor is already available. To build from source instead, use Rust 1.85 or newer and run `cargo install --locked --path .`. See [installation](docs/installation.md) for glibc requirements, cache roots, download tools and version pinning.
 
-## Try it from the binary
+## Quick start
 
-In a fresh working directory. The examples and guides are embedded; if no Godot 4.8 stable is available, the first `run` downloads and verifies it unless `--offline` or `SCLK_OFFLINE=1` is set:
+In a fresh POSIX shell directory:
 
 ```sh
 work=$(mktemp -d)
@@ -59,44 +47,59 @@ cd "$work"
 mkdir game
 sclk example create > create.gd
 sclk run game create.gd
-sclk api --project game
 sclk inspect game --node Player
 sclk snapshot game backup
 sclk example edit > edit.gd
 sclk run game edit.gd
 sclk inspect game --node Player
-sclk inspect game --node Player --runtime
 sclk restore backup original
 ```
 
-`run` writes the demo and returns `"ok":true`. `api --project game` lists the main scene, scenes, autoloads and project scripts without starting the main scene; `--search` matches script and scene text before output limits. The first inspect shows the saved player at `(100.0, 180.0)`; after `edit.gd`, a fresh inspect shows `(137.0, 180.0)`. `--runtime` loads the scene and observes state after `_ready`; `--search NAME` finds nodes in larger scenes. `restore` creates `original` without overwriting `game`. `sclk init` writes only `project.godot`, and `sclk import` imports assets, UIDs and global classes in place.
+`sclk example create` is a complete native GDScript file; `run` writes `main.tscn`, `player.gd` and `project.godot` and returns `"ok":true`. The first `inspect` reports `Player` at `"(100.0, 180.0)"`; after `edit.gd`, a fresh `inspect` reports `"(137.0, 180.0)"`. `restore` creates `original/` without overwriting `game/`.
+
+`sclk api --project game` lists the main scene, scenes, autoloads and project scripts without starting the main scene; `--search` matches script and scene text. `sclk inspect --runtime` loads the scene and observes state after `_ready`, while default `inspect` reads saved scene state. Project-mode commands can load settings, autoloads and script initialization even without starting gameplay, so snapshot first.
 
 ## Playtest and capture
 
-Rendering accepts `--renderer auto|gpu|software` on `run`, `eval`, `play`, `capture` and `doctor`; `play` and `capture` render by default, while `run` and `eval` stay headless unless `--render` or `--renderer` is given. `auto` prefers a native context (including native software) and Linux falls back to Xvfb with Mesa software OpenGL when there is no display or native setup fails; `software` is Linux only and `gpu` rejects software or an undetermined context. Linux fallback needs `xvfb` (`xvfb-run` and `Xvfb`), `xauth`, `libgl1-mesa-dri` and `libglx-mesa0`; macOS and Windows need a graphical session. Continue in the same shell:
+Continue in the same shell:
 
 ```sh
-sclk capture original play_frame.png
+sclk capture original frame.png
 sclk example playtest > playtest.gd
-sclk play original playtest.gd -- "$work/right" right
-sclk play original playtest.gd -- "$work/idle" idle
+sclk play original playtest.gd -- "$PWD/right" right
+sclk play original playtest.gd -- "$PWD/idle" idle
 ```
 
-With right input the player moves from x=100 to x=160; idle stays at x=100. Compare `before.png` and `after.png` in each output directory. `capture` saves one frame and restarts the scene; for input, assertions and a screenshot in one process, use `play` or `eval`. These commands use POSIX shell expansion; on Windows, pass local drive paths such as `C:/work/right`.
+With right input the demo player moves from x=100 to x=160; idle stays at x=100. Each output directory contains `before.png` and `after.png`. `capture` saves one frame and restarts the scene; for input, assertions and a screenshot in one process, use `play` or `eval` with `sdk.capture_image`. On Windows, pass local drive paths such as `C:/work/right` with forward slashes instead of POSIX shell expansion.
+
+## Embedded guidance
+
+The binary carries its guides and complete scripts; no repository checkout or network access is needed:
+
+- `sclk --help` prints the start guide, command list and JSON output contract. Every subcommand has `--help`.
+- `sclk guide [TOPIC]` prints the start guide or a focused recipe for `api`, `inspect`, `capture`, `import`, `eval`, `run`, `edit`, `play`, `export` or `sdk`. `sclk guide sdk` prints the exact bundled SDK source.
+- `sclk example create|edit|playtest` prints complete external GDScript files.
+
+Other commands include `sclk eval` for GDScript function bodies, `sclk import` for assets, UIDs and global classes, `sclk snapshot`/`restore` for copies, and Linux `sclk export` for builds. See the [command guide](docs/usage.md) for side effects and limits.
 
 ## Boundaries
 
-- **Linux x86-64 is the tested game workflow.** macOS and Windows builds are packaged; rendering there needs a graphical session. `export` is Linux x86-64 only; it uses a configured custom template or the standard export template, otherwise downloads the official 1.35 GB template archive once and caches only `linux_release.x86_64`. Managed Godot downloads cover Linux x86-64, macOS arm64 and Windows x86-64.
-- **`--offline` is narrow.** `--offline` or `SCLK_OFFLINE=1` only forbids downloads by `sclk` (editor and export template); Godot and project scripts keep network access.
-- **Default `inspect` is saved state, not runtime state.** `--runtime` observes after `_ready`; `api` reports ClassDB metadata unless `--project`. See the [command guide](docs/usage.md) for side effects and limits.
-- **Writes are explicit.** Check script errors and verify in a fresh command; `restore` never overwrites, and export success does not prove the game starts.
+Scenelark is an early release and may change between dated versions.
+
+- **Trusted projects and scripts only.** Scenelark is not a sandbox. Godot, project autoloads and external scripts run with your permissions. Writes are not rolled back, so verify changes in a fresh command.
+- **Godot is acquired on demand.** A command that runs a project or script selects a nonempty `GODOT_BIN`, a verified managed cache, or a compatible Godot 4.8 stable editor on `PATH`; otherwise it downloads and verifies the official editor for Linux x86-64, macOS arm64 or Windows x86-64. `--offline` or `SCLK_OFFLINE=1` forbids downloads by `sclk` only; Godot and project scripts keep network access. `sclk doctor` verifies the selected editor and a rendered frame without downloading; `sclk engine install` installs explicitly.
+- **Rendering is explicit.** `--renderer auto|gpu|software` is accepted by `run`, `eval`, `play`, `capture` and `doctor`. `play` and `capture` render by default; `run` and `eval` stay headless unless `--render` or `--renderer` is given. `auto` prefers a native context and on Linux falls back to Xvfb with Mesa software OpenGL when there is no display or native setup fails; `software` is Linux only and `gpu` rejects software or an undetermined context. Linux fallback needs `xvfb` (`xvfb-run` and `Xvfb`), `xauth`, `libgl1-mesa-dri` and `libglx-mesa0`; macOS and Windows need a graphical session.
+- **Platform coverage.** Linux x86-64 is the tested game workflow. macOS and Windows builds are packaged; rendering there needs a graphical session. `export` is Linux x86-64 only; it uses a configured custom template or the standard export template, otherwise downloads the official 1.35 GB template archive once and caches only `linux_release.x86_64`.
+- **Inspection defaults to saved state.** `inspect` reads saved scene state off-tree; `--runtime` loads the scene and observes state after `_ready`. `api` reports ClassDB metadata unless `--project` is given; `--project` loads settings, autoloads and scripts without starting the main scene.
 
 ## Documentation
 
-- [Command guide](docs/usage.md): editor selection, offline mode, renderer modes, saved and runtime inspection, external scripts, the result protocol, SDK editing, evaluation, capture, playtesting, snapshots, export and build verification.
-- [Architecture](docs/architecture.md): process ownership, isolation, the agent-facing CLI, SDK boundaries, packaging and verification.
-- [Installation](docs/installation.md): source build, release installers, version pinning and Godot cache setup.
-- [Releasing sclk](docs/release.md): calendar versions, CI packaging, release publication and package metadata updates.
+| Task | Document |
+| --- | --- |
+| Install, verify and configure Godot | [Installation](docs/installation.md) |
+| Use commands, engine selection, rendering, side effects and limits | [Command guide](docs/usage.md) |
+| Understand process ownership, isolation and packaging | [Architecture](docs/architecture.md) |
+| Inspect versions, release artifacts and the publication flow | [Releasing sclk](docs/release.md) |
 
 ## License
 
