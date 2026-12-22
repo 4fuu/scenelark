@@ -9,10 +9,10 @@ Scenelark lets coding agents inspect, edit and playtest Godot 4.8 projects from 
 
 ## Features
 
-- **Agent first:** `sclk --help`, `sclk guide` and `sclk example` embed guides and complete scripts, with no checkout or network. Project commands print one JSON object on stdout and Godot logs on stderr.
-- **Native scripts, no GUI or plugin:** Scenelark runs GDScript against a standard Godot 4.8 project without installing anything. `run`, `eval`, `inspect`, `api` and `import` default to headless; `--render` or `--renderer MODE` enables rendering.
-- **Screenshots and playtests without a GPU:** `play` and `capture` render, and on Linux with no display or failed native OpenGL they automatically fall back to Xvfb, xauth and Mesa software rendering. See [rendering](docs/usage.md#choose-rendering) for requirements and the difference from `--headless`.
-- **Godot on demand:** Scenelark downloads, SHA-256 verifies and caches the Godot 4.8 editor when no `GODOT_BIN`, cache or `PATH` install is usable. `--offline` or `SCLK_OFFLINE=1` blocks downloads by `sclk` only.
+- **Agent first:** `sclk --help`, `sclk guide` and `sclk example create` provide offline guidance and runnable code. Project commands write one JSON result to stdout and Godot logs to stderr.
+- **Fully headless by default:** `run`, `eval`, `inspect`, `api` and `import` need no display or GPU. Use `--render` with `run` or `eval` when your script needs rendered frames.
+- **Screenshots and playtests without a GPU on Linux:** If no display is available or native OpenGL fails, `play` and `capture` automatically use a virtual display and Mesa software rendering. See [rendering requirements](docs/usage.md#choose-rendering) for Xvfb, xauth and Mesa.
+- **Godot on demand:** The CLI ships without Godot. By default, if no local Godot 4.8 is found, `sclk` downloads the editor, verifies its SHA-256 checksum and caches it. `--offline` blocks downloads by `sclk` only.
 
 ## Install
 
