@@ -70,16 +70,17 @@ pinned SHA-256 digests and published atomically. During a project command, a
 cache destination that resolves inside the project is rejected before creating
 directories.
 
-`sclk engine status` only locates the selected path without launching, verifying
-or downloading it. `sclk engine install` installs explicitly; a valid cache is
+`sclk engine status` only locates the selected path: it still SHA-256 checks a
+managed cache, but it does not launch, version-check `GODOT_BIN` or `PATH`, or
+download anything. `sclk engine install` installs explicitly; a valid cache is
 reused, `--offline` uses the cache only, and a damaged cache fails so you can
 move it aside before reinstalling. `sclk doctor` never downloads; it probes the
 selected editor's version, reads a frame, and
 `sclk doctor --renderer auto|gpu|software` checks a specific renderer. Runs
-trust a nonempty `GODOT_BIN` without probing it, so a wrapper that does not
-implement `--version` still runs, while `sclk doctor` reports the probe failure.
-`--offline` or `SCLK_OFFLINE=1` forbids downloads by `sclk` only; it does not
-restrict Godot or project scripts.
+trust a nonempty `GODOT_BIN` without a version check, so a wrapper that does
+not implement `--version` still runs; rendering still reads a frame when needed,
+while `sclk doctor` reports the probe failure. `--offline` or `SCLK_OFFLINE=1`
+forbids downloads by `sclk` only; it does not restrict Godot or project scripts.
 
 ## Verify
 
