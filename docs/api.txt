@@ -18,13 +18,20 @@ Project scripts and scenes:
   sclk api --project game --search fire
   sclk api --project game player.gd    # or class_name, or unique basename
   sclk api --project game player.gd --search speed
-Listing scans .gd files under res:// (skipping hidden directories and symlinks)
-and reports path, class_name, base, tool; it also lists scene paths and autoloads.
-At most 256 scripts and 256 scenes are listed (truncated flag). --search matches
-path, class_name, base and file text (adds matching line numbers, at most 5 per
-script). Detail loads one script and reports path, class_name, base, tool,
+Listing scans real files under res:// (skipping hidden entries and symlinks) and
+reports script path, class_name, base, tool plus scene paths and autoloads.
+Matching happens before output limits: --search matches script path, class_name,
+base and file text (adds matching line numbers, at most 5 per script), and scene
+paths and .tscn text. At most 256 scripts and 256 scenes are printed per result;
+truncated is true only when matched output was cut, with a hint to refine.
+Script targets are selected only from traversed project files; res:// paths,
+relative paths and symlinks cannot load files outside the project.
+Detail loads one project script and reports path, class_name, base, tool,
 properties, exported, constants, methods, signals; --search filters members.
-Base class engine members are available through sclk api <base>. Run sclk import
-before using global classes or project scripts in a game run. Parse errors in a
-loaded script appear on stderr and fail the command. For runtime script methods
-on a scene instance, use sclk eval with get_script().get_script_method_list().
+Project mode is not guaranteed side-effect-free: Godot loads project settings and
+autoloads, and loading a script can run static initialization or constructors.
+Snapshot first and keep other writers out. Base class engine members are
+available through sclk api <base>. Run sclk import before using global classes
+or project scripts in a game run. Parse errors in a loaded script appear on
+stderr and fail the command. For runtime script methods on a scene instance, use
+sclk eval with get_script().get_script_method_list().

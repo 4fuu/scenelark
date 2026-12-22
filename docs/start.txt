@@ -53,4 +53,6 @@ Commands emit one JSON object on stdout, logs on stderr. Require exit 0 and
 ok:true. Help, version, guide and example print text. On failure read error and
 stderr; inspect disk before retrying. Each command starts fresh. api metadata is
 ClassDB only unless --project is given; not every ClassDB class is available in
-a running game SceneTree.
+a running game SceneTree. api --project loads project settings and autoloads and
+is not guaranteed side-effect-free; snapshot first. Windows accepts local drive
+paths such as C:/work/game for project and output arguments.

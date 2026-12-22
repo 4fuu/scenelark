@@ -7,9 +7,9 @@ const MAX_PROPERTIES := 256
 const MAX_GROUPS := 32
 const MAX_TEXT := 512
 const MAX_MATCHES := 128
-const MAX_SCENES := 64
 
 var sdk = load(OS.get_environment("SCLK_SDK"))
+var scan = load(OS.get_environment("SCLK_SCAN"))
 var truncated := false
 var reasons := []
 var last_node := ""
@@ -30,17 +30,7 @@ func _initialize() -> void:
 	if path.is_empty():
 		path = String(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if path.is_empty():
-		var scenes := _find_scenes()
-		var message := "application/run/main_scene is not configured"
-		if scenes.is_empty():
-			message += "; no .tscn or .scn files found under res://; create a scene or see sclk guide edit"
-		elif scenes.size() == 1:
-			message += "; rerun with --scene " + scenes[0]
-		else:
-			message += "; rerun with --scene PATH. Found scenes: " + ", ".join(scenes.slice(0, 8))
-			if scenes.size() > 8:
-				message += ", ..."
-		sdk.fail(self, message)
+		sdk.fail(self, scan.missing_main_scene_error())
 		return
 	if not ResourceLoader.exists(path, "PackedScene"):
 		sdk.fail(
@@ -148,36 +138,6 @@ func _missing_node_message(path: String) -> String:
 		"node not found: %s; use --node . for the scene root, omit a leading root name, "
 		+ "or add --search NAME to find nodes by name, path, type or script"
 	) % path
-
-
-func _find_scenes() -> Array:
-	var scenes := []
-	_walk_scenes("res://", scenes)
-	scenes.sort()
-	return scenes
-
-
-func _walk_scenes(directory: String, scenes: Array) -> void:
-	if scenes.size() >= MAX_SCENES:
-		return
-	var dir := DirAccess.open(directory)
-	if dir == null:
-		return
-	dir.list_dir_begin()
-	var entry := dir.get_next()
-	while not entry.is_empty():
-		if scenes.size() >= MAX_SCENES:
-			break
-		if entry.begins_with(".") or dir.is_link(entry):
-			entry = dir.get_next()
-			continue
-		var path := directory.path_join(entry)
-		if dir.current_is_dir():
-			_walk_scenes(path, scenes)
-		elif entry.to_lower().ends_with(".tscn") or entry.to_lower().ends_with(".scn"):
-			scenes.append(path)
-		entry = dir.get_next()
-	dir.list_dir_end()
 
 
 func _collect(scene: Node, nodes: Array) -> void:

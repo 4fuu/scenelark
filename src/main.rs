@@ -444,13 +444,16 @@ async fn execute(
     let entry = project.entry(&run.entry)?;
     let result = scratch.path().join("result.json");
     let sdk = scratch.path().join("scenelark.gd");
+    let scan = scratch.path().join("scan.gd");
     std::fs::write(&sdk, include_str!("../sdk/scenelark.gd"))?;
+    std::fs::write(&scan, include_str!("../sdk/scan.gd"))?;
     let mut command = engine::command(run.render)?;
     command
         .current_dir(&project.root)
         .args(["--path", ".", "--script"])
         .arg(godot_path(&entry)?)
         .env("SCLK_SDK", godot_path(&sdk)?)
+        .env("SCLK_SCAN", godot_path(&scan)?)
         .env("SCLK_RESULT", godot_path(&result)?);
     if run.render {
         command.env("TMPDIR", scratch.path());

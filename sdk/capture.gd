@@ -2,9 +2,8 @@ extends SceneTree
 ## Run the scene normally and capture the root viewport after drawing.
 ## Arguments: [scene, absolute staging PNG path, physics steps]
 
-const MAX_SCENES := 64
-
 var sdk = load(OS.get_environment("SCLK_SDK"))
+var scan = load(OS.get_environment("SCLK_SCAN"))
 
 
 func _initialize() -> void:
@@ -21,17 +20,7 @@ func _initialize() -> void:
 	if path.is_empty():
 		path = String(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if path.is_empty():
-		var scenes := _find_scenes()
-		var message := "application/run/main_scene is not configured"
-		if scenes.is_empty():
-			message += "; no .tscn or .scn files found under res://; create a scene or see sclk guide edit"
-		elif scenes.size() == 1:
-			message += "; rerun with --scene " + scenes[0]
-		else:
-			message += "; rerun with --scene PATH. Found scenes: " + ", ".join(scenes.slice(0, 8))
-			if scenes.size() > 8:
-				message += ", ..."
-		sdk.fail(self, message)
+		sdk.fail(self, scan.missing_main_scene_error())
 		return
 	if not ResourceLoader.exists(path, "PackedScene"):
 		sdk.fail(
@@ -77,33 +66,3 @@ func _initialize() -> void:
 		"scene": path, "output": output, "physics_steps": steps,
 		"width": image.get_width(), "height": image.get_height(),
 	})
-
-
-func _find_scenes() -> Array:
-	var scenes := []
-	_walk_scenes("res://", scenes)
-	scenes.sort()
-	return scenes
-
-
-func _walk_scenes(directory: String, scenes: Array) -> void:
-	if scenes.size() >= MAX_SCENES:
-		return
-	var dir := DirAccess.open(directory)
-	if dir == null:
-		return
-	dir.list_dir_begin()
-	var entry := dir.get_next()
-	while not entry.is_empty():
-		if scenes.size() >= MAX_SCENES:
-			break
-		if entry.begins_with(".") or dir.is_link(entry):
-			entry = dir.get_next()
-			continue
-		var path := directory.path_join(entry)
-		if dir.current_is_dir():
-			_walk_scenes(path, scenes)
-		elif entry.to_lower().ends_with(".tscn") or entry.to_lower().ends_with(".scn"):
-			scenes.append(path)
-		entry = dir.get_next()
-	dir.list_dir_end()

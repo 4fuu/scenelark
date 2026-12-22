@@ -2,16 +2,19 @@ Start from the unedited game in sclk --help (or the restored original).
 Linux needs xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces.
 macOS and Windows need a graphical session. Use new output paths outside the game.
 
-  sclk capture original frame.png --steps 10
+  sclk capture original play_frame.png --steps 10
   sclk example playtest > playtest.gd
   sclk play original playtest.gd -- "$PWD/right" right
   sclk play original playtest.gd -- "$PWD/idle" idle
 
 Compare before.png and after.png. Right moves x=100 to 160; idle stays at 100.
-This example assumes the demo layout and POSIX paths. capture restarts the scene;
-for input, waiting, state assertions and a screenshot in one process use play or
-eval. root.add_child(scene) does not set current_scene; prefer
-change_scene_to_packed, check the returned Error, then await scene_changed:
+This example assumes the demo layout. On Windows use local drive paths for
+output arguments, for example:
+  sclk play original playtest.gd -- C:/work/right right
+capture restarts the scene; for input, waiting, state assertions and a
+screenshot in one process use play or eval. root.add_child(scene) does not set
+current_scene; prefer change_scene_to_packed, check the returned Error, then
+await scene_changed:
 
 sclk eval game <<'GD'
 var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))

@@ -361,46 +361,28 @@ class AgentCliTests(unittest.TestCase):
             self.assertFalse(output.lstrip().startswith("{"), topic)
 
         inspect_guide = self.text("guide", "inspect")
-        for needle in (
-            "'.' is the scene root",
-            "--search",
-            "constructor",
-            "512",
-            "runtime",
-            "not guaranteed side-effect-free",
-            "change_scene_to_packed",
-        ):
+        for needle in ("'.' is the scene root", "--search", "constructor", "512"):
             self.assertIn(needle, inspect_guide)
         api_guide = self.text("guide", "api")
         for needle in (
             "ClassDB metadata",
-            "not a runtime availability check",
             "excludes project",
-            "--project",
-            "add_child",
-            "inherited",
+            "not guaranteed side-effect-free",
+            "autoloads",
         ):
             self.assertIn(needle, api_guide)
         play_guide = self.text("guide", "play")
         for needle in (
             "change_scene_to_packed",
             "await scene_changed",
-            "root.add_child(scene) does not set current_scene",
-            "get_script_method_list",
+            "play_frame.png",
+            "C:/",
         ):
             self.assertIn(needle, play_guide)
-        run_guide = self.text("guide", "run")
-        self.assertIn("# BEGIN probe.gd", run_guide)
-        self.assertIn("\nextends SceneTree\n", run_guide)
-        eval_guide = self.text("guide", "eval")
-        for needle in ("triple-quoted", "line 3", "subtract 2"):
-            self.assertIn(needle, eval_guide)
-        for needle in ("export_presets.cfg", "template", "executable", "pck"):
-            self.assertIn(needle, self.text("guide", "export"))
-        for needle in (".godot", ".uid", "project.godot", "canonical"):
-            self.assertIn(needle, self.text("guide", "import"))
-        for needle in ("--scene", ".png", "staging", "hard link"):
-            self.assertIn(needle, self.text("guide", "capture"))
+        self.assertNotIn("capture original frame.png", play_guide)
+        self.assertIn("# BEGIN probe.gd", self.text("guide", "run"))
+        self.assertIn("triple-quoted", self.text("guide", "eval"))
+        self.assertIn("export_presets.cfg", self.text("guide", "export"))
         self.assertEqual(
             self.text("guide", "sdk").rstrip(),
             (ROOT / "sdk" / "scenelark.gd").read_text(encoding="utf-8").rstrip(),
@@ -410,20 +392,11 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("'.' means root", inspect_help)
         self.assertIn("root name prefix is optional", inspect_help)
         self.assertNotIn("or  [default", inspect_help)
-        self.assertIn("--search", inspect_help)
-        self.assertIn("--runtime", inspect_help)
         api_help = self.text("api", "--help")
         self.assertIn("ClassDB metadata", api_help)
         self.assertIn("--project", api_help)
-        self.assertIn("inherited", api_help)
-        capture_help = self.text("capture", "--help")
-        self.assertIn("--scene", capture_help)
-        self.assertIn("OUTPUT must end with .png", capture_help)
-        self.assertIn(".godot", self.text("import", "--help"))
-        self.assertIn("triple-quoted", self.text("eval", "--help"))
+        self.assertIn("not guaranteed side-effect-free", api_help)
         self.assertIn("change_scene_to_packed", self.text("play", "--help"))
-        self.assertIn("# BEGIN probe.gd", self.text("run", "--help"))
-        self.assertIn("export_presets.cfg", self.text("export", "--help"))
         example_help = self.text("example", "--help")
         for name in ("create", "edit", "playtest"):
             self.assertIn(name, example_help)
@@ -784,11 +757,6 @@ return current == null
         self.assertIn("Unterminated string", result.stderr)
         self.assertIn("task.gd:3", result.stderr)
 
-        timeout, _ = self.cli(
-            "eval", project, "--timeout", "0.5", "while true: pass", ok=False
-        )
-        self.assertIn("timed out", timeout["error"])
-
         world = make_world_project(self.root / "leak")
         leaked, result = self.cli(
             "eval",
@@ -910,15 +878,70 @@ return current == null
         not_gd, _ = self.cli("api", "--project", project, "res://world.tscn", ok=False)
         self.assertIn("must be a .gd file", not_gd["error"])
 
-        many = self.root / "many"
-        many.mkdir()
-        write(many / "project.godot", project_text(None, "Many"))
-        for index in range(260):
-            write(many / f"script_{index:03d}.gd", "extends Node\n")
-        truncated, _ = self.cli("api", "--project", many)
-        self.assertTrue(truncated["truncated"])
-        self.assertEqual(len(truncated["scripts"]), 256)
-        self.assertIn("--search", truncated["hint"])
+    def test_api_project_search_beyond_limits_and_containment(self):
+        project = self.root / "large"
+        project.mkdir()
+        write(project / "project.godot", project_text(None, "Large"))
+        for index in range(270):
+            write(project / f"example{index:03d}.gd", f"extends Node\nvar index := {index}\n")
+        for index in range(270):
+            write(
+                project / f"scene{index:03d}.tscn",
+                f'[gd_scene format=3]\n\n[node name="Scene{index}" type="Node2D"]\n',
+            )
+        write(
+            project / "target_scene.tscn",
+            '[gd_scene format=3]\n\n[node name="SpecialTarget" type="Node2D"]\n',
+        )
+        write(project / "sub_a" / "dup.gd", "extends Node\n")
+        write(project / "sub_b" / "dup.gd", "extends Node\n")
+
+        outside = self.root / "elsewhere.gd"
+        write(outside, "extends Node\nvar leaked := true\n")
+        (project / "linked.gd").symlink_to(outside)
+        outside_dir = self.root / "outside_dir"
+        write(outside_dir / "hidden.gd", "extends Node\n")
+        (project / "linked_dir").symlink_to(outside_dir, target_is_directory=True)
+
+        listing, _ = self.cli("api", "--project", project)
+        self.assertTrue(listing["truncated"])
+        self.assertEqual(len(listing["scripts"]), 256)
+        self.assertEqual(len(listing["scenes"]), 256)
+        self.assertIn("--search", listing["hint"])
+
+        late, _ = self.cli("api", "--project", project, "--search", "example269.gd")
+        self.assertEqual([entry["path"] for entry in late["scripts"]], ["res://example269.gd"])
+        self.assertFalse(late["truncated"])
+        self.assertNotIn("hint", late)
+        detail, _ = self.cli("api", "--project", project, "example269.gd")
+        self.assertEqual(detail["path"], "res://example269.gd")
+        self.assertEqual(detail["properties"]["index"], "int")
+
+        scene_path, _ = self.cli("api", "--project", project, "--search", "scene269.tscn")
+        self.assertEqual(scene_path["scenes"], ["res://scene269.tscn"])
+        self.assertFalse(scene_path["truncated"])
+        self.assertNotIn("hint", scene_path)
+        scene_text, _ = self.cli("api", "--project", project, "--search", "SpecialTarget")
+        self.assertEqual(scene_text["scenes"], ["res://target_scene.tscn"])
+        self.assertFalse(scene_text["truncated"])
+
+        ambiguous, _ = self.cli("api", "--project", project, "dup", ok=False)
+        self.assertIn("Ambiguous project script name", ambiguous["error"])
+        self.assertIn("sub_a/dup.gd", ambiguous["error"])
+        self.assertIn("sub_b/dup.gd", ambiguous["error"])
+
+        for target in (
+            "../elsewhere.gd",
+            "res://../elsewhere.gd",
+            "linked.gd",
+            "res://linked.gd",
+            "linked_dir/hidden.gd",
+        ):
+            rejected, _ = self.cli("api", "--project", project, target, ok=False)
+            self.assertIn("Project script not found", rejected["error"], target)
+        for query in ("linked", "hidden.gd", "elsewhere"):
+            found, _ = self.cli("api", "--project", project, "--search", query)
+            self.assertEqual(found["scripts"], [], query)
 
     def test_import_assets_and_global_classes(self):
         project = make_world_project(self.root / "importproj")

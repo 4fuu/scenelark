@@ -8,7 +8,7 @@ const MAX_SCENES := 256
 const MAX_MATCH_LINES := 5
 
 var sdk = load(OS.get_environment("SCLK_SDK"))
-var truncated := false
+var scan = load(OS.get_environment("SCLK_SCAN"))
 
 
 func _initialize() -> void:
@@ -72,24 +72,41 @@ func _project(target: String, query: String) -> void:
 	if not FileAccess.file_exists("res://project.godot"):
 		sdk.fail(self, "api --project requires a Godot project with project.godot")
 		return
-	var scripts := _scan_scripts()
-	var scenes := _scan_scenes()
+	var project := _scan_project()
+	var all_scripts: Array = project["scripts"]
+	var all_scenes: Array = project["scenes"]
 	if target.is_empty():
 		if query.is_empty():
-			sdk.succeed(self, _listing(scripts, scenes))
+			var cut := all_scripts.size() > MAX_SCRIPTS or all_scenes.size() > MAX_SCENES
+			sdk.succeed(self, _listing(
+				all_scripts.slice(0, MAX_SCRIPTS),
+				all_scenes.slice(0, MAX_SCENES),
+				cut,
+				"Listing truncated at %d scripts or %d scenes; narrow with --search TEXT" % [MAX_SCRIPTS, MAX_SCENES]
+			))
 			return
-		var filtered := []
-		for entry in scripts:
+		var matched_scripts := []
+		for entry in all_scripts:
 			var lines := _match_lines(_read_text(entry["path"]), query)
 			if not _entry_matches(entry, query) and lines.is_empty():
 				continue
 			var item: Dictionary = entry.duplicate()
 			if not lines.is_empty():
 				item["lines"] = lines
-			filtered.append(item)
-		sdk.succeed(self, _listing(filtered, scenes))
+			matched_scripts.append(item)
+		var matched_scenes := []
+		for path in all_scenes:
+			if _scene_matches(path, query):
+				matched_scenes.append(path)
+		var cut := matched_scripts.size() > MAX_SCRIPTS or matched_scenes.size() > MAX_SCENES
+		sdk.succeed(self, _listing(
+			matched_scripts.slice(0, MAX_SCRIPTS),
+			matched_scenes.slice(0, MAX_SCENES),
+			cut,
+			"Search matched more than %d scripts or %d scenes; refine --search TEXT" % [MAX_SCRIPTS, MAX_SCENES]
+		))
 		return
-	var resolved := _resolve_script(target, scripts)
+	var resolved := _resolve_script(target, all_scripts)
 	if not resolved["error"].is_empty():
 		sdk.fail(self, resolved["error"])
 		return
@@ -131,74 +148,46 @@ func _project(target: String, query: String) -> void:
 	})
 
 
-func _listing(scripts: Array, scenes: Array) -> Dictionary:
+func _listing(scripts: Array, scenes: Array, cut: bool, hint: String) -> Dictionary:
 	var result := {
 		"source": "project",
 		"main_scene": String(ProjectSettings.get_setting("application/run/main_scene", "")),
 		"autoloads": _autoloads(),
 		"scenes": scenes,
 		"scripts": scripts,
-		"truncated": truncated,
+		"truncated": cut,
 	}
-	if truncated:
-		result["hint"] = "Listing truncated at %d scripts or %d scenes; narrow with --search TEXT" % [MAX_SCRIPTS, MAX_SCENES]
+	if cut:
+		result["hint"] = hint
 	return result
 
 
-func _scan_scripts() -> Array:
-	var found := []
-	_walk_scripts("res://", found)
-	found.sort_custom(func(first, second): return first["path"] < second["path"])
-	return found
+func _scan_project() -> Dictionary:
+	var scripts := []
+	var scenes := []
+	_walk("res://", scripts, scenes)
+	scripts.sort_custom(func(first, second): return first["path"] < second["path"])
+	scenes.sort()
+	return {"scripts": scripts, "scenes": scenes}
 
 
-func _scan_scenes() -> Array:
-	var found := []
-	_walk_scenes("res://", found)
-	found.sort()
-	return found
-
-
-func _walk_scripts(directory: String, found: Array) -> void:
+func _walk(directory: String, scripts: Array, scenes: Array) -> void:
 	var dir := DirAccess.open(directory)
 	if dir == null:
 		return
 	dir.list_dir_begin()
 	var entry := dir.get_next()
 	while not entry.is_empty():
-		if found.size() >= MAX_SCRIPTS:
-			truncated = true
-			break
-		if entry.begins_with(".") or dir.is_link(entry):
+		if scan.skip_entry(dir, entry):
 			entry = dir.get_next()
 			continue
 		var path := directory.path_join(entry)
 		if dir.current_is_dir():
-			_walk_scripts(path, found)
-		elif entry.to_lower().ends_with(".gd"):
-			found.append(_script_entry(path))
-		entry = dir.get_next()
-	dir.list_dir_end()
-
-
-func _walk_scenes(directory: String, found: Array) -> void:
-	var dir := DirAccess.open(directory)
-	if dir == null:
-		return
-	dir.list_dir_begin()
-	var entry := dir.get_next()
-	while not entry.is_empty():
-		if found.size() >= MAX_SCENES:
-			truncated = true
-			break
-		if entry.begins_with(".") or dir.is_link(entry):
-			entry = dir.get_next()
-			continue
-		var path := directory.path_join(entry)
-		if dir.current_is_dir():
-			_walk_scenes(path, found)
-		elif entry.to_lower().ends_with(".tscn") or entry.to_lower().ends_with(".scn"):
-			found.append(path)
+			_walk(path, scripts, scenes)
+		elif scan.is_script(entry):
+			scripts.append(_script_entry(path))
+		elif scan.is_scene(entry):
+			scenes.append(path)
 		entry = dir.get_next()
 	dir.list_dir_end()
 
@@ -257,14 +246,16 @@ func _autoloads() -> Dictionary:
 
 
 func _resolve_script(target: String, scripts: Array) -> Dictionary:
+	if target.is_empty():
+		return {"path": "", "error": "Project script not found: empty path"}
+	var extension := target.get_extension().to_lower()
+	if not extension.is_empty() and extension != "gd":
+		return {"path": "", "error": "Project script must be a .gd file: " + target}
 	if target.begins_with("res://"):
-		if not FileAccess.file_exists(target):
-			return {"path": "", "error": "Project script does not exist: " + target}
-		if not target.to_lower().ends_with(".gd"):
-			return {"path": "", "error": "Project script must be a .gd file: " + target}
-		return {"path": target, "error": ""}
-	if FileAccess.file_exists("res://" + target):
-		return {"path": "res://" + target, "error": ""}
+		for entry in scripts:
+			if entry["path"] == target:
+				return {"path": target, "error": ""}
+		return {"path": "", "error": "Project script not found: %s. Run sclk api --project PROJECT to list scripts" % target}
 	var exact := _matching_scripts(target, scripts, false)
 	if exact.size() == 1:
 		return {"path": exact[0], "error": ""}
@@ -275,7 +266,7 @@ func _resolve_script(target: String, scripts: Array) -> Dictionary:
 		return {"path": loose[0], "error": ""}
 	if loose.size() > 1:
 		return {"path": "", "error": "Ambiguous project script name: %s (matches %s); use a res:// path" % [target, ", ".join(loose.slice(0, 4))]}
-	return {"path": "", "error": "Project script not found: %s. Try sclk api --project PROJECT --search %s" % [target, target]}
+	return {"path": "", "error": "Project script not found: %s. Run sclk api --project PROJECT --search NAME to find scripts" % target}
 
 
 func _matching_scripts(target: String, scripts: Array, fold_case: bool) -> Array:
@@ -301,6 +292,14 @@ func _entry_matches(entry: Dictionary, query: String) -> bool:
 	for key in ["path", "class_name", "base"]:
 		if String(entry[key]).findn(query) >= 0:
 			return true
+	return false
+
+
+func _scene_matches(path: String, query: String) -> bool:
+	if path.findn(query) >= 0:
+		return true
+	if path.to_lower().ends_with(".tscn") and _read_text(path).findn(query) >= 0:
+		return true
 	return false
 
 
