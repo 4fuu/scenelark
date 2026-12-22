@@ -57,9 +57,9 @@ static func release_key(keycode: Key) -> void:
 
 
 static func wait_physics_steps(tree: SceneTree, steps: int) -> void:
-	if tree == null:
+	if tree == null or steps <= 0:
 		return
-	for i in maxi(steps, 0):
+	for i in steps + 1:
 		await tree.physics_frame
 
 
