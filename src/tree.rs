@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn publication_never_replaces_a_concurrent_destination() {
         let root = tempfile::tempdir().unwrap();
-        let dest = root.path().join("copy");
+        let dest = root.path().canonicalize().unwrap().join("copy");
         let output = Output::new(&root.path().join("source"), &dest).unwrap();
         let stage = output.path().to_owned();
         fs::write(stage.join("project.godot"), "").unwrap();

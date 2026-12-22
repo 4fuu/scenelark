@@ -17,6 +17,9 @@ impl Project {
         if path.as_os_str().is_empty() {
             return Err("project path must not be empty".to_string());
         }
+        if path.to_str().is_none() {
+            return Err("project path must be valid UTF-8".to_string());
+        }
         let root = fs::canonicalize(path).map_err(|err| {
             format!(
                 "project path cannot be resolved: {} ({err})",
@@ -256,10 +259,8 @@ mod tests {
         let bad = root
             .path()
             .join(OsString::from_vec(vec![b'p', 0xff, b'r', b'o', b'j']));
-        fs::create_dir_all(&bad).unwrap();
-
         let err = open_error(&bad);
         assert!(err.contains("UTF-8"), "{err}");
-        assert!(bad.read_dir().unwrap().next().is_none());
+        assert!(root.path().read_dir().unwrap().next().is_none());
     }
 }
