@@ -146,7 +146,10 @@ fn godot_would_change(path: &Path) -> bool {
     if leading != 0 || trailing != 0 {
         return true;
     }
-    if bytes.windows(3).any(|window| window == b"%20".as_slice()) {
+    if bytes.contains(&b'\r')
+        || bytes.contains(&b'\n')
+        || bytes.windows(3).any(|window| window == b"%20".as_slice())
+    {
         return true;
     }
     std::str::from_utf8(bytes).is_err()

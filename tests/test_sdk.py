@@ -453,6 +453,8 @@ class SdkTests(unittest.TestCase):
         self.assertIs(json.loads(valid.read_text(encoding="utf-8"))["ok"], True)
         for bad in ("res://leak.json", "user://leak.json"):
             reject(bad, "absolute Linux path")
+        reject(str(self.tmp / "trailing.json") + "/", "must name a file")
+        self.assertFalse((self.tmp / "trailing.json").exists())
         reject(str(self.project / "leak.json"), "outside the project directory")
         self.assertFalse((self.project / "leak.json").exists())
         link = self.tmp / "link-to-project"

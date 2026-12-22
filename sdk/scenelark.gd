@@ -107,12 +107,9 @@ static func _resolve_result_path(path: String) -> Dictionary:
 		return {"error": "SCLK_RESULT must be an absolute Linux path: " + path, "path": ""}
 	if path.contains("\\"):
 		return {"error": "SCLK_RESULT must not contain backslashes: " + path, "path": ""}
-	var trimmed := path
-	while trimmed.length() > 1 and trimmed.ends_with("/"):
-		trimmed = trimmed.left(trimmed.length() - 1)
-	if trimmed == "/":
-		return {"error": "SCLK_RESULT must not exist yet: " + path, "path": ""}
-	var parts := trimmed.split("/", false)
+	if path.ends_with("/"):
+		return {"error": "SCLK_RESULT must name a file: " + path, "path": ""}
+	var parts := path.split("/", false)
 	for part in parts:
 		if part == "." or part == "..":
 			return {"error": "SCLK_RESULT must not contain . or .. components: " + path, "path": ""}

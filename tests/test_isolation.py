@@ -116,6 +116,40 @@ class IsolationRegressionTests(unittest.TestCase):
         self.assertTrue(payload["error"].strip())
         return payload
 
+    def test_blocked_stderr_does_not_delay_group_timeout(self):
+        engine = self.write_standin("flood", """
+( sleep 0.65; touch ../late ) &
+touch ../started
+head -c 1048576 /dev/zero >&2
+sleep 2
+""")
+        proc = subprocess.Popen(
+            [SCLK, "run", self.project, self.entry, "--timeout", "0.2"],
+            env=self.cli_env({"GODOT_BIN": str(engine)}),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(self.stop_process, proc)
+        self.assertTrue(wait_for(self.tmp / "started", 3))
+        time.sleep(1)
+        self.assertFalse((self.tmp / "late").exists())
+        stdout, _ = proc.communicate(timeout=3)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("timed out", json.loads(stdout)["error"])
+
+    def test_error_after_progress_return_is_not_success(self):
+        engine = self.write_standin("progress", r'''
+printf 'progress\rERROR: probe\n   at: push_error (probe:1)\n' >&2
+printf '{"ok":true}' > "$SCLK_RESULT"
+''')
+        self.assert_failure(self.run_sclk(self.project, engine))
+
+    def test_alias_to_multiline_entry_is_rejected_before_launch(self):
+        engine = self.write_standin("marker", "touch ../launched")
+        alias = self.tmp / "alias.gd"
+        alias.symlink_to(self.write_entry("run\ntime.gd"))
+        self.assert_failure(self.run_sclk(self.project, engine, alias))
+        self.assertFalse((self.tmp / "launched").exists())
+
     def test_normal_exit_stops_descendant_before_late_write(self):
         started = self.tmp / "descendant-started"
         late = self.project / "late.txt"

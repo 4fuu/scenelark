@@ -68,7 +68,7 @@ mod tests {
     fn returns_trimmed_original_json() {
         let dir = tempdir().unwrap();
         let payload =
-            "{\n  \"z\": 1.00,\n  \"ok\": true,\n  \"a\": 2,\n  \"text\": \"héllo 世界\"\n}";
+            "{\n  \"z\": 1.00,\n  \"ok\": true,\n  \"a\": 1e400,\n  \"text\": \"héllo 世界\"\n}";
         let path = write_result(
             dir.path(),
             "result.json",
