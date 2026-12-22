@@ -1,0 +1,16 @@
+[package]
+name = "sclk"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Run external GDScript against standard Godot projects"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+regex = "1"
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "time"] }
+which = "8"
