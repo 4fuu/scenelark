@@ -24,8 +24,8 @@ Keep CLI routing, the Cargo manifest and the lockfile under one owner. Pass owne
 1. Validate arguments, including a finite timeout greater than zero and at most 86,400 seconds (default 60). Acquire the project lock before inspecting mutable project contents. A competing writer fails immediately.
 2. Allocate a private temporary directory outside the project. Set `SCLK_RESULT` to a new file path there. Keep the parent environment unchanged. Do not auto-import resources.
 3. Launch `--headless` by default. For `--render` on Linux use `xvfb-run -a`, Mesa software OpenGL, GL Compatibility and dummy audio. Put the wrapper and its descendants in the same process group.
-4. Forward both log streams to stderr. Scan engine stderr for diagnostics even after the script writes its result. On interruption or timeout terminate the group, reap the child and finish draining before cleanup. Bound diagnostics retained in memory. Never retry a partially completed write.
-5. Require an exit status of zero, no detected engine error and a UTF-8 JSON object with boolean `ok:true`. Preserve script fields. For failure emit `{"ok":false,"error":"..."}` and exit nonzero. An explicit script failure must survive a zero engine exit. A printed success line cannot substitute for the result file.
+4. Forward both log streams to stderr. Scan engine stderr for diagnostics even after the script writes its result. Terminate remaining group members on normal exit as well as cancellation, reap the child and bound the final pipe drain before releasing the lock. `run` does not support background jobs. Bound diagnostics retained in memory. Never retry a partially completed write.
+5. Require an exit status of zero, no detected engine error and a UTF-8 JSON object with boolean `ok:true`. Validate with Serde, then forward the trimmed original text plus one newline to preserve number formatting and key order. For failure emit `{"ok":false,"error":"..."}` and exit nonzero. An explicit script failure must survive a zero engine exit. A printed success line cannot substitute for the result file.
 6. Remove per-run scratch files and release the lock on every handled exit. A failed script can leave edits behind. A lock coordinates cooperating CLI processes, not the editor or arbitrary filesystem writers.
 
 ## Keep automation outside the game
@@ -39,8 +39,8 @@ Keep helpers small: load a scene without stale cache, find a node, pack and save
 | `init PROJECT` | Create a minimal standard project in a new or empty directory. Refuse existing content. The sample game remains a separate example. |
 | `run PROJECT SCRIPT` | Run an external script against the project, preserving the existing protocol. |
 | `play PROJECT SCRIPT` | Use the same runner with rendering enabled. The script controls loading the main scene and the frame sequence. |
-| `export PROJECT --preset NAME --output DIR` | Import and export a disposable copy using an existing preset. Publish completed files only to a fresh external directory. No edits to the source project. |
-| `snapshot PROJECT DIR` / `restore SNAPSHOT NEW_PROJECT` | Copy to a new independent directory. Restore never overwrites a working project. Preserve source assets, scripts, settings and UID sidecars; exclude generated `.godot` caches. |
+| `export PROJECT --preset NAME --output DIR` | Import and export a disposable copy using an existing preset. Clear inherited `SCLK_*` variables. Publish completed files only to a fresh external directory. No edits to the source project. |
+| `snapshot PROJECT DIR` / `restore SNAPSHOT NEW_PROJECT` | Copy the working tree, including untracked and hidden files, to a new independent directory. Restore never overwrites a working project. Preserve source assets, scripts, settings and UID sidecars; exclude `.git` metadata and generated `.godot` caches. |
 | `engine install` / `engine status` | Explicitly install or inspect a pinned editor. Normal commands never silently download or update it. |
 
 ## Isolation and distribution
@@ -53,7 +53,7 @@ Resolve `GODOT_BIN` first, then a managed pinned editor, then `godot` on `PATH`.
 
 ## Acceptance gates
 
-1. Replace the Python executable with Rust. Build once, run all 33 existing tests against the compiled binary without weakening assertions, and rerun the independent Linux export audit. Keep Python only for verification. Check interrupts, late writes, long diagnostics, ambiguous paths and stdout forgery.
+1. Replace the Python executable with Rust. Build once, run all 33 existing tests (23 runner, 1 edit, 9 playtest) against that compiled binary without weakening assertions, and rerun the independent Linux export audit. Fail on missing prerequisites, skipped tests or a stale executable. Keep Python only for verification. Check interrupts, late writes after normal exit, long diagnostics, ambiguous paths and stdout forgery.
 2. Demonstrate a cold external SDK script on a second project with different node names. Save and reload in a fresh process. Compare right input, released input and idle pixel positions. Check that neither the source tree nor the exported pack gains automation code.
-3. Race two commands through different aliases of one project, then through two unrelated projects. Interrupt the lock holder, verify recovery, and prove snapshot restoration preserves original bytes without overwriting the source. Exercise failed exports and partial copies.
+3. Race two commands through different aliases of one project, then through two unrelated projects. Interrupt the lock holder, verify recovery, and prove snapshot restoration preserves original bytes without overwriting the source. Exercise failed exports and partial copies. Audit and launch the actual CLI export independently of the three-file fixture check, including a project with two legitimate game scripts.
 4. Install into an empty cache, rerun offline, reject corrupt downloads and exercise the packaged CLI outside the repository. Run formatting, linting, Rust tests, real-engine tests and the release export audit. Record untested platforms and obtain explicit approval before publishing binaries.
