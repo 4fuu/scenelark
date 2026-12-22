@@ -44,27 +44,36 @@ async fn dispatch() -> Result<String, Failure> {
             preset,
             output,
         } => workspace::export(&project, &preset, &output).await,
+        cli::Command::Play(run) => run_script(run, true).await,
         cli::Command::Run(run) => {
-            let project = project::Project::open(&run.project)?;
-            let entry = project.entry(&run.entry)?;
-            let scratch = project.scratch()?;
-            let result = scratch.path().join("result.json");
-            let mut command = engine::command(run.render)?;
-            command
-                .current_dir(&project.root)
-                .args(["--path", ".", "--script"])
-                .arg(entry)
-                .env("SCLK_RESULT", &result);
-            if run.render {
-                command.env("TMPDIR", scratch.path());
-            }
-            if !run.args.is_empty() {
-                command.arg("--").args(run.args);
-            }
-            supervisor::execute(command, run.timeout).await?;
-            Ok(protocol::read_result(&result)?)
+            let render = run.render;
+            run_script(run, render).await
         }
     }
+}
+
+async fn run_script(run: cli::Run, render: bool) -> Result<String, Failure> {
+    let project = project::Project::open(&run.project)?;
+    let entry = project.entry(&run.entry)?;
+    let scratch = project.scratch()?;
+    let result = scratch.path().join("result.json");
+    let sdk = scratch.path().join("scenelark.gd");
+    std::fs::write(&sdk, include_str!("../sdk/scenelark.gd"))?;
+    let mut command = engine::command(render)?;
+    command
+        .current_dir(&project.root)
+        .args(["--path", ".", "--script"])
+        .arg(entry)
+        .env("SCLK_SDK", sdk)
+        .env("SCLK_RESULT", &result);
+    if render {
+        command.env("TMPDIR", scratch.path());
+    }
+    if !run.args.is_empty() {
+        command.arg("--").args(run.args);
+    }
+    supervisor::execute(command, run.timeout).await?;
+    Ok(protocol::read_result(&result)?)
 }
 
 #[tokio::main(flavor = "current_thread")]

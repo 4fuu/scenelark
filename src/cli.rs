@@ -49,6 +49,8 @@ pub enum Command {
     },
     /// Run one external SceneTree script against a Godot project
     Run(Run),
+    /// Run an external SceneTree script with rendering enabled
+    Play(Run),
 }
 
 #[derive(Debug, Subcommand)]
@@ -77,7 +79,7 @@ pub struct Run {
     /// External GDScript entry point outside the project
     #[arg(value_name = "EXTERNAL.gd", value_parser = path_value())]
     pub entry: PathBuf,
-    /// Run under Xvfb with Mesa software OpenGL
+    /// Enable rendering (Xvfb with Mesa software OpenGL on Linux)
     #[arg(long, overrides_with = "render")]
     pub render: bool,
     /// Timeout in seconds (default 60, max 86400)

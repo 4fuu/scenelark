@@ -273,9 +273,7 @@ class SdkTests(unittest.TestCase):
         return payload
 
     def run_script(self, mode, *args, render=False):
-        cmd = ["run", str(self.project), str(self.script)]
-        if render:
-            cmd.append("--render")
+        cmd = ["play" if render else "run", str(self.project), str(self.script)]
         cmd += ["--", mode, *args]
         return self.assert_ok(self.run_sclk(cmd))
 
