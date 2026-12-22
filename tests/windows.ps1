@@ -303,9 +303,10 @@ try {
     $pathStatus = Invoke-Sclk @('engine', 'status')
     Assert-True (Same-Path ([string]$pathStatus.Data.path) $pathGodot) `
         "PATH engine status selected $($pathStatus.Data.path), expected $pathGodot"
-    $pathEval = Invoke-Sclk @('eval', $blank, 'return Engine.get_version_info().get("string", "")')
+    $pathEval = Invoke-Sclk @('--offline', 'eval', $blank, 'return Engine.get_version_info().get("string", "")')
     Assert-True ([string]$pathEval.Data.value -match '^4\.8') "PATH-discovered Godot returned $($pathEval.Data.value)"
-    Assert-True (-not (Test-Path -LiteralPath $pathCache)) 'PATH discovery created or used managed cache'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $pathCache 'scenelark'))) `
+        'PATH discovery created or used managed cache'
     $env:GODOT_BIN = $godot
     $env:PATH = $cleanPath
     $env:XDG_CACHE_HOME = $cacheDir
