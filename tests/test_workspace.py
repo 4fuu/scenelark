@@ -306,3 +306,82 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("link", data["error"].lower())
         self.assertFalse(output.exists())
         self.assertFalse((self.game / ".cache").exists())
+
+    def test_export_rejects_template_paths_outside_copy(self):
+        self.cli("init", self.game)
+        (self.game / "main.gd").write_text("extends Node\n", encoding="utf-8")
+        tmpdir = self.root / "tmp"
+        tmpdir.mkdir()
+        outside = tmpdir / "outside"
+        outside.write_bytes(b"outside template")
+        env = dict(
+            os.environ,
+            TMPDIR=str(tmpdir),
+            GODOT_BIN=check_export.find_godot(),
+        )
+        cases = [
+            ("relative", "../../outside"),
+            ("res-relative", "res://../../outside"),
+            ("res-absolute", f"res://{outside}"),
+        ]
+        for label, value in cases:
+            with self.subTest(label=label):
+                preset = check_export.LINUX_PRESET.replace(
+                    'custom_template/release=""', f'custom_template/release="{value}"'
+                )
+                (self.game / "export_presets.cfg").write_text(preset)
+                before = self.source_snapshot()
+                output = self.root / f"escape-{label}"
+                data = self.cli(
+                    "export",
+                    self.game,
+                    "--preset",
+                    "Linux",
+                    "--output",
+                    output,
+                    "--offline",
+                    ok=False,
+                    env=env,
+                )
+                self.assertIn("inside the project", data["error"])
+                self.assertFalse(output.exists())
+                self.assertEqual(self.source_snapshot(), before)
+
+    def test_export_invalid_godot_bin_does_not_fetch_template(self):
+        self.cli("init", self.game)
+        (self.game / "main.gd").write_text("extends Node\n", encoding="utf-8")
+        (self.game / "export_presets.cfg").write_text(check_export.LINUX_PRESET)
+        before = self.source_snapshot()
+        home = self.root / "no-home"
+        data_dir = self.root / "no-data"
+        cache = self.root / "no-cache"
+        bin_dir = self.root / "curl-bin"
+        for path in (home, data_dir, cache, bin_dir):
+            path.mkdir()
+        marker = self.root / "curl-called"
+        curl = bin_dir / "curl"
+        curl.write_text(f"#!/bin/sh\necho called > '{marker}'\nexit 42\n", encoding="utf-8")
+        curl.chmod(0o755)
+        env = dict(
+            os.environ,
+            HOME=str(home),
+            XDG_DATA_HOME=str(data_dir),
+            XDG_CACHE_HOME=str(cache),
+            PATH=str(bin_dir),
+            GODOT_BIN=str(self.root / "missing-godot"),
+        )
+        output = self.root / "invalid-engine-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Linux",
+            "--output",
+            output,
+            ok=False,
+            env=env,
+        )
+        self.assertIn("Godot", data["error"])
+        self.assertFalse(marker.exists(), "export requested a template despite invalid GODOT_BIN")
+        self.assertFalse(output.exists())
+        self.assertEqual(self.source_snapshot(), before)

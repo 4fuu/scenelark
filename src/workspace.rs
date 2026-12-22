@@ -124,22 +124,19 @@ pub async fn export(
             )));
         }
     }
-    let custom_template =
-        match preset_config
-            .custom_release
-            .as_deref()
-            .filter(|path| !path.is_empty())
-        {
-            Some(path) => Some(resolve_custom_template(&copy, path).ok_or_else(|| {
-                Failure::Error(format!("custom export template not found: {path}"))
-            })?),
-            None => None,
-        };
+    let custom_template = match preset_config
+        .custom_release
+        .as_deref()
+        .filter(|path| !path.is_empty())
+    {
+        Some(path) => Some(resolve_custom_template(&copy, path)?),
+        None => None,
+    };
+    let mut cmd = engine::command(false, Renderer::Auto, offline, &game.root).await?;
     let template = match custom_template {
         Some(_) => None,
         None => Some(installer::template(offline, &game.root)?),
     };
-    let mut cmd = engine::command(false, Renderer::Auto, offline, &game.root).await?;
     let data = scratch.path().join("data");
     fs::create_dir_all(&data)?;
     if let Some(template) = template {
@@ -328,18 +325,46 @@ fn parse_value(value: &str) -> String {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn resolve_custom_template(project_root: &Path, value: &str) -> Option<std::path::PathBuf> {
+fn resolve_custom_template(
+    project_root: &Path,
+    value: &str,
+) -> Result<std::path::PathBuf, Failure> {
     if let Some(relative) = value.strip_prefix("res://") {
-        let path = project_root.join(relative);
-        return path.is_file().then_some(path);
+        let candidate = project_root.join(relative);
+        return confined_template(project_root, &candidate, value);
     }
     let path = std::path::PathBuf::from(value);
-    let path = if path.is_absolute() {
-        path
-    } else {
-        project_root.join(path)
-    };
-    path.is_file().then_some(path)
+    if path.is_absolute() {
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            Err(Failure::Error(format!(
+                "custom export template not found: {value}"
+            )))
+        };
+    }
+    let candidate = project_root.join(path);
+    confined_template(project_root, &candidate, value)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn confined_template(
+    project_root: &Path,
+    candidate: &Path,
+    value: &str,
+) -> Result<std::path::PathBuf, Failure> {
+    let not_found = || Failure::Error(format!("custom export template not found: {value}"));
+    let root = project_root.canonicalize().map_err(|_| not_found())?;
+    let resolved = candidate.canonicalize().map_err(|_| not_found())?;
+    if !resolved.starts_with(&root) {
+        return Err(Failure::Error(format!(
+            "custom export template must be inside the project: {value}"
+        )));
+    }
+    if !resolved.is_file() {
+        return Err(not_found());
+    }
+    Ok(resolved)
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -383,6 +408,38 @@ custom_template/release="C:\\templates\\linux.x86_64"
         assert_eq!(
             preset.custom_release.as_deref(),
             Some(r"C:\templates\linux.x86_64")
+        );
+    }
+
+    #[test]
+    fn custom_template_paths_stay_inside_copy_unless_explicit_absolute() {
+        let temp = tempfile::tempdir().unwrap();
+        let copy = temp.path().join("copy");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(copy.join("templates")).unwrap();
+        fs::write(copy.join("templates/inside.bin"), b"inside").unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        let inside = copy.join("templates/inside.bin").canonicalize().unwrap();
+        assert_eq!(
+            resolve_custom_template(&copy, "templates/inside.bin").unwrap(),
+            inside
+        );
+        assert_eq!(
+            resolve_custom_template(&copy, "res://templates/inside.bin").unwrap(),
+            inside
+        );
+        let res_absolute = format!("res://{}", outside.display());
+        for value in ["../outside", "res://../outside", res_absolute.as_str()] {
+            let error = resolve_custom_template(&copy, value).unwrap_err();
+            assert!(
+                matches!(&error, Failure::Error(message) if message.contains("inside the project")),
+                "{value}: {error:?}"
+            );
+        }
+        assert!(resolve_custom_template(&copy, "res:///no/such/template").is_err());
+        assert_eq!(
+            resolve_custom_template(&copy, outside.to_str().unwrap()).unwrap(),
+            outside
         );
     }
 }
