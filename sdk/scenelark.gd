@@ -40,7 +40,6 @@ static func find_node(root: Node, path: String) -> Node:
 static func save_scene(root: Node, path: String) -> Error:
 	if root == null or path.is_empty():
 		return ERR_INVALID_PARAMETER
-	_own_descendants(root, root)
 	var packed := PackedScene.new()
 	var pack_error := packed.pack(root)
 	if pack_error != OK:
@@ -59,7 +58,9 @@ static func release_key(keycode: Key) -> void:
 static func wait_physics_steps(tree: SceneTree, steps: int) -> void:
 	if tree == null or steps <= 0:
 		return
-	for i in steps + 1:
+	if not Engine.is_in_physics_frame():
+		await tree.physics_frame
+	for i in steps:
 		await tree.physics_frame
 
 
@@ -82,23 +83,16 @@ static func _send_key(keycode: Key, pressed: bool) -> void:
 	Input.flush_buffered_events()
 
 
-static func _own_descendants(node: Node, root: Node) -> void:
-	for child in node.get_children():
-		child.owner = root
-		_own_descendants(child, root)
-
-
 static func _finish(tree: SceneTree, outcome: Dictionary) -> void:
 	if tree == null:
 		printerr("SCLK_SDK_RESULT_FAILED: SceneTree is null")
 		return
-	var path := OS.get_environment(RESULT_ENV)
-	var path_error := _validate_result_path(path)
-	if not path_error.is_empty():
-		printerr("SCLK_SDK_RESULT_FAILED: " + path_error)
+	var resolved := _resolve_result_path(OS.get_environment(RESULT_ENV))
+	if not resolved["error"].is_empty():
+		printerr("SCLK_SDK_RESULT_FAILED: " + resolved["error"])
 		tree.quit(1)
 		return
-	var write_error := _write_result(path, outcome)
+	var write_error := _write_result(resolved["path"], outcome)
 	if not write_error.is_empty():
 		printerr("SCLK_SDK_RESULT_FAILED: " + write_error)
 		tree.quit(1)
@@ -106,29 +100,76 @@ static func _finish(tree: SceneTree, outcome: Dictionary) -> void:
 	tree.quit(0)
 
 
-static func _validate_result_path(path: String) -> String:
+static func _resolve_result_path(path: String) -> Dictionary:
 	if path.is_empty():
-		return "SCLK_RESULT is not set"
-	if not path.is_absolute_path():
-		return "SCLK_RESULT must be an absolute path: " + path
+		return {"error": "SCLK_RESULT is not set", "path": ""}
+	if not path.begins_with("/"):
+		return {"error": "SCLK_RESULT must be an absolute Linux path: " + path, "path": ""}
 	if path.contains("\\"):
-		return "SCLK_RESULT must not contain backslashes: " + path
-	if path.ends_with("/"):
-		return "SCLK_RESULT must name a file: " + path
-	for part in path.split("/", false):
+		return {"error": "SCLK_RESULT must not contain backslashes: " + path, "path": ""}
+	var trimmed := path
+	while trimmed.length() > 1 and trimmed.ends_with("/"):
+		trimmed = trimmed.left(trimmed.length() - 1)
+	if trimmed == "/":
+		return {"error": "SCLK_RESULT must not exist yet: " + path, "path": ""}
+	var parts := trimmed.split("/", false)
+	for part in parts:
 		if part == "." or part == "..":
-			return "SCLK_RESULT must not contain . or .. components: " + path
+			return {"error": "SCLK_RESULT must not contain . or .. components: " + path, "path": ""}
+	var parent_parts := parts.slice(0, parts.size() - 1)
+	var parent_error := _check_existing_dir(parent_parts, "SCLK_RESULT")
+	if not parent_error.is_empty():
+		return {"error": parent_error, "path": ""}
+	var parent_path := "/"
+	if parent_parts.size() > 0:
+		parent_path = "/" + "/".join(parent_parts)
+	var name := parts[parts.size() - 1]
+	var target := parent_path.path_join(name)
+	var project_dir := _normalized_project_dir()
+	var project_error := _check_project_path(project_dir, "SCLK_RESULT")
+	if not project_error.is_empty():
+		return {"error": project_error, "path": ""}
+	if target == project_dir or target.begins_with(project_dir + "/"):
+		return {"error": "SCLK_RESULT must be outside the project directory: " + path, "path": ""}
+	var parent_dir := DirAccess.open(parent_path)
+	if (
+		FileAccess.file_exists(target)
+		or DirAccess.dir_exists_absolute(target)
+		or (parent_dir != null and parent_dir.is_link(name))
+	):
+		return {"error": "SCLK_RESULT must not exist yet: " + path, "path": ""}
+	return {"error": "", "path": target}
+
+
+static func _check_existing_dir(parts: PackedStringArray, label: String) -> String:
+	var current := "/"
+	for part in parts:
+		var parent := DirAccess.open(current)
+		if parent == null:
+			return label + " parent directory does not exist: " + current
+		if parent.is_link(part):
+			return label + " must not contain symlink components: " + current.path_join(part)
+		current = current.path_join(part)
+		if not DirAccess.dir_exists_absolute(current):
+			return label + " parent directory does not exist: " + current
+	return ""
+
+
+static func _check_project_path(project_dir: String, label: String) -> String:
+	if not project_dir.begins_with("/") or project_dir.contains("\\"):
+		return label + " cannot be validated against ambiguous project path: " + project_dir
+	var parts := project_dir.split("/", false)
+	for part in parts:
+		if part == "." or part == "..":
+			return label + " cannot be validated against ambiguous project path: " + project_dir
+	return _check_existing_dir(parts, label)
+
+
+static func _normalized_project_dir() -> String:
 	var project_dir := ProjectSettings.globalize_path("res://").simplify_path()
 	while project_dir.length() > 1 and project_dir.ends_with("/"):
 		project_dir = project_dir.left(project_dir.length() - 1)
-	var normalized := path.simplify_path()
-	if normalized == project_dir or normalized.begins_with(project_dir + "/"):
-		return "SCLK_RESULT must be outside the project directory: " + path
-	if FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path):
-		return "SCLK_RESULT must not exist yet: " + path
-	if not DirAccess.dir_exists_absolute(path.get_base_dir()):
-		return "SCLK_RESULT parent directory does not exist: " + path
-	return ""
+	return project_dir
 
 
 static func _write_result(path: String, outcome: Dictionary) -> String:
