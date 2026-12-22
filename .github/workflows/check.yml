@@ -63,6 +63,9 @@ jobs:
           cp target/release/sclk LICENSE package/
           tar -czf sclk-macos-arm64.tar.gz -C package sclk LICENSE
           grep -qx LICENSE < <(tar -tzf sclk-macos-arm64.tar.gz)
+      - name: Smoke test packaged macOS CLI
+        shell: bash
+        run: bash tests/package.sh sclk-macos-arm64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: sclk-macos-arm64

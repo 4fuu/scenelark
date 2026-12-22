@@ -156,6 +156,33 @@ function Same-Path {
     )
 }
 
+function Get-PathWithoutGodot {
+    param([string]$PathValue)
+    $entries = @()
+    foreach ($entry in ($PathValue -split ';')) {
+        if ([string]::IsNullOrWhiteSpace($entry)) {
+            continue
+        }
+        if (Test-Path -LiteralPath (Join-Path $entry 'godot.exe') -PathType Leaf) {
+            continue
+        }
+        $entries += $entry
+    }
+    return ($entries -join ';')
+}
+
+function Restore-EnvironmentVariable {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        $Value
+    )
+    if ($null -eq $Value) {
+        Remove-Item -Path "Env:$Name" -ErrorAction SilentlyContinue
+    } else {
+        Set-Item -Path "Env:$Name" -Value $Value
+    }
+}
+
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
 Assert-True (Test-Path -LiteralPath $Binary -PathType Leaf) "sclk binary not found: $Binary"
 $script:BinaryPath = $Binary
@@ -171,6 +198,8 @@ $oldGodotBin = $env:GODOT_BIN
 $oldPath = $env:PATH
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
+$oldXdgCache = $env:XDG_CACHE_HOME
+$oldOffline = $env:SCLK_OFFLINE
 $env:TEMP = $tempDir
 $env:TMP = $tempDir
 $success = $false
@@ -183,38 +212,69 @@ try {
     $help = Invoke-Process -FilePath $Binary -Arguments @('--help') -WorkingDirectory $work
     Assert-True ($help.ExitCode -eq 0) "sclk --help failed: $($help.StdErr)"
 
-    Write-Host "windows: downloading and verifying official Godot 4.8"
-    $godotZip = Join-Path $work 'godot.zip'
-    $godotDir = Join-Path $work 'godot'
-    New-Item -ItemType Directory -Path $godotDir | Out-Null
     $godotUrl = 'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip'
     $archiveHash = 'a7e86c1dcbf8a1846f5f26c3d35a2bdd222459b5fc74c52f13f4422941e38001'
     $editorHash = '8c7728414c31641c0ce9411dc0e00f2f06915890d7fbf94e63b6592379ee491c'
     $consoleHash = 'ed6b4ff9746751385a42427bc2000307002a220d3672a9aed9c0fea44669527e'
-    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-    if ($null -ne $curl) {
-        & $curl.Path -fsSL --retry 3 --max-time 300 -o $godotZip $godotUrl
-        if ($LASTEXITCODE -ne 0) {
-            throw "curl failed to download Godot 4.8 (exit $LASTEXITCODE)"
-        }
-    } else {
-        Invoke-WebRequest -Uri $godotUrl -OutFile $godotZip -UseBasicParsing
+
+    Write-Host "windows: checking empty-cache engine status and first managed Godot install"
+    $cleanPath = Get-PathWithoutGodot -PathValue $oldPath
+    $env:PATH = $cleanPath
+    Remove-Item Env:GODOT_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
+    if (Get-Command godot -CommandType Application -ErrorAction SilentlyContinue) {
+        throw 'godot is still visible on PATH'
     }
-    $archiveActual = (Get-FileHash -LiteralPath $godotZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    Assert-True ($archiveActual -eq $archiveHash) "Godot archive SHA-256 mismatch: $archiveActual"
-    Expand-Archive -LiteralPath $godotZip -DestinationPath $godotDir -Force
-    $godot = Join-Path $godotDir 'Godot_v4.8-stable_win64.exe'
-    $console = Join-Path $godotDir 'Godot_v4.8-stable_win64_console.exe'
-    Assert-True (Test-Path -LiteralPath $godot -PathType Leaf) 'Godot editor executable missing from archive'
-    Assert-True (Test-Path -LiteralPath $console -PathType Leaf) 'Godot console wrapper missing from archive'
-    $editorActual = (Get-FileHash -LiteralPath $godot -Algorithm SHA256).Hash.ToLowerInvariant()
-    Assert-True ($editorActual -eq $editorHash) "Godot editor SHA-256 mismatch: $editorActual"
-    $consoleActual = (Get-FileHash -LiteralPath $console -Algorithm SHA256).Hash.ToLowerInvariant()
-    Assert-True ($consoleActual -eq $consoleHash) "Godot console wrapper SHA-256 mismatch: $consoleActual"
-    $godotVersion = Invoke-Process -FilePath $godot -Arguments @('--version') -WorkingDirectory $work -TimeoutMs 60000
-    Assert-True ($godotVersion.ExitCode -eq 0) "Godot --version failed: $($godotVersion.StdErr)"
-    Assert-True (($godotVersion.StdOut + $godotVersion.StdErr) -match '4\.8\.stable\.official') `
-        "unexpected Godot version: $($godotVersion.StdOut.Trim()) $($godotVersion.StdErr.Trim())"
+    $noTools = Join-Path $work 'no-tools'
+    New-Item -ItemType Directory -Path $noTools | Out-Null
+    $cacheDir = Join-Path $work 'cache'
+    $env:XDG_CACHE_HOME = $cacheDir
+    $cold = Join-Path $work 'cold'
+    New-Item -ItemType Directory -Path $cold | Out-Null
+    $env:PATH = $noTools
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
+    $missingStatus = Invoke-Sclk @('engine', 'status') -AllowFailure
+    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) 'empty-cache engine status created the cache'
+    $coldOffline = Invoke-Sclk @('--offline', 'eval', $cold, 'return 42') -AllowFailure
+    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) '--offline cold eval created the cache'
+    $env:SCLK_OFFLINE = '1'
+    $coldEnv = Invoke-Sclk @('eval', $cold, 'return 42') -AllowFailure
+    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) 'SCLK_OFFLINE cold eval created the cache'
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
+    $env:PATH = $cleanPath
+    $firstEval = Invoke-Sclk @('eval', $cold, 'return 42') -TimeoutMs 300000
+    Assert-True ([int]$firstEval.Data.value -eq 42) "first managed eval returned $($firstEval.Data.value)"
+    $godot = Join-Path $cacheDir 'scenelark\4.8-stable\Godot_v4.8-stable_win64.exe'
+    Assert-True (Test-Path -LiteralPath $godot -PathType Leaf) "managed Godot missing: $godot"
+    $managedEditorActual = (Get-FileHash -LiteralPath $godot -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-True ($managedEditorActual -eq $editorHash) "managed Godot editor SHA-256 mismatch: $managedEditorActual"
+
+    Write-Host "windows: checking offline managed reuse without download tools"
+    $env:PATH = $noTools
+    Remove-Item Env:GODOT_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
+    $managedStatus = Invoke-Sclk @('engine', 'status')
+    Assert-True (Same-Path ([string]$managedStatus.Data.path) $godot) `
+        "managed engine status selected $($managedStatus.Data.path), expected $godot"
+    $offlineStatus = Invoke-Sclk @('--offline', 'engine', 'status')
+    Assert-True (Same-Path ([string]$offlineStatus.Data.path) $godot) `
+        "--offline engine status selected $($offlineStatus.Data.path), expected $godot"
+    $offlineInstall = Invoke-Sclk @('--offline', 'engine', 'install')
+    Assert-True (Same-Path ([string]$offlineInstall.Data.path) $godot) `
+        "--offline engine install selected $($offlineInstall.Data.path), expected $godot"
+    $offlineEval = Invoke-Sclk @('--offline', 'eval', $cold, 'return 42')
+    Assert-True ([int]$offlineEval.Data.value -eq 42) "--offline eval returned $($offlineEval.Data.value)"
+    $env:SCLK_OFFLINE = '1'
+    $envStatus = Invoke-Sclk @('engine', 'status')
+    Assert-True (Same-Path ([string]$envStatus.Data.path) $godot) `
+        "SCLK_OFFLINE engine status selected $($envStatus.Data.path), expected $godot"
+    $envInstall = Invoke-Sclk @('engine', 'install')
+    Assert-True (Same-Path ([string]$envInstall.Data.path) $godot) `
+        "SCLK_OFFLINE engine install selected $($envInstall.Data.path), expected $godot"
+    $envEval = Invoke-Sclk @('eval', $cold, 'return 42')
+    Assert-True ([int]$envEval.Data.value -eq 42) "SCLK_OFFLINE eval returned $($envEval.Data.value)"
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
+    $env:PATH = $cleanPath
 
     Write-Host "windows: selecting the editor and discovering it on PATH"
     $env:GODOT_BIN = $godot
@@ -236,15 +296,19 @@ try {
     } catch {
         Copy-Item -LiteralPath $godot -Destination $pathGodot
     }
+    $pathCache = Join-Path $work 'path-cache'
+    $env:XDG_CACHE_HOME = $pathCache
     $env:GODOT_BIN = ''
-    $env:PATH = "$pathBin;$oldPath"
+    $env:PATH = "$pathBin;$noTools"
     $pathStatus = Invoke-Sclk @('engine', 'status')
     Assert-True (Same-Path ([string]$pathStatus.Data.path) $pathGodot) `
         "PATH engine status selected $($pathStatus.Data.path), expected $pathGodot"
     $pathEval = Invoke-Sclk @('eval', $blank, 'return Engine.get_version_info().get("string", "")')
     Assert-True ([string]$pathEval.Data.value -match '^4\.8') "PATH-discovered Godot returned $($pathEval.Data.value)"
+    Assert-True (-not (Test-Path -LiteralPath $pathCache)) 'PATH discovery created or used managed cache'
     $env:GODOT_BIN = $godot
-    $env:PATH = $oldPath
+    $env:PATH = $cleanPath
+    $env:XDG_CACHE_HOME = $cacheDir
 
     Write-Host "windows: creating a real game, importing, evaluating and inspecting it"
     $game = Join-Path $work 'game space'
@@ -336,7 +400,34 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $restored '.git'))) 'restore copied .git'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $restored '.godot'))) 'restore copied .godot'
 
-    Write-Host "windows: checking the console wrapper used by Scoop"
+    Write-Host "windows: downloading the original archive only for the console wrapper used by Scoop"
+    $godotZip = Join-Path $work 'godot.zip'
+    $godotDir = Join-Path $work 'godot'
+    New-Item -ItemType Directory -Path $godotDir | Out-Null
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($null -ne $curl) {
+        & $curl.Path -fsSL --retry 3 --max-time 300 -o $godotZip $godotUrl
+        if ($LASTEXITCODE -ne 0) {
+            throw "curl failed to download Godot 4.8 (exit $LASTEXITCODE)"
+        }
+    } else {
+        Invoke-WebRequest -Uri $godotUrl -OutFile $godotZip -UseBasicParsing
+    }
+    $archiveActual = (Get-FileHash -LiteralPath $godotZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-True ($archiveActual -eq $archiveHash) "Godot archive SHA-256 mismatch: $archiveActual"
+    Expand-Archive -LiteralPath $godotZip -DestinationPath $godotDir -Force
+    $archiveGodot = Join-Path $godotDir 'Godot_v4.8-stable_win64.exe'
+    $console = Join-Path $godotDir 'Godot_v4.8-stable_win64_console.exe'
+    Assert-True (Test-Path -LiteralPath $archiveGodot -PathType Leaf) 'Godot editor executable missing from archive'
+    Assert-True (Test-Path -LiteralPath $console -PathType Leaf) 'Godot console wrapper missing from archive'
+    $editorActual = (Get-FileHash -LiteralPath $archiveGodot -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-True ($editorActual -eq $editorHash) "Godot editor SHA-256 mismatch: $editorActual"
+    $consoleActual = (Get-FileHash -LiteralPath $console -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-True ($consoleActual -eq $consoleHash) "Godot console wrapper SHA-256 mismatch: $consoleActual"
+    $godotVersion = Invoke-Process -FilePath $archiveGodot -Arguments @('--version') -WorkingDirectory $work -TimeoutMs 60000
+    Assert-True ($godotVersion.ExitCode -eq 0) "Godot --version failed: $($godotVersion.StdErr)"
+    Assert-True (($godotVersion.StdOut + $godotVersion.StdErr) -match '4\.8\.stable\.official') `
+        "unexpected Godot version: $($godotVersion.StdOut.Trim()) $($godotVersion.StdErr.Trim())"
     $env:GODOT_BIN = $console
     $consoleEval = Invoke-Sclk @('eval', $restored, 'return Engine.get_version_info().get("string", "")')
     Assert-True ([string]$consoleEval.Data.value -match '^4\.8') "console wrapper eval returned $($consoleEval.Data.value)"
@@ -467,10 +558,12 @@ func _initialize() -> void:
     Write-Host "windows: FAILED: $($_.Exception.Message)"
     throw
 } finally {
-    $env:GODOT_BIN = $oldGodotBin
-    $env:PATH = $oldPath
-    $env:TEMP = $oldTemp
-    $env:TMP = $oldTmp
+    Restore-EnvironmentVariable -Name 'GODOT_BIN' -Value $oldGodotBin
+    Restore-EnvironmentVariable -Name 'PATH' -Value $oldPath
+    Restore-EnvironmentVariable -Name 'TEMP' -Value $oldTemp
+    Restore-EnvironmentVariable -Name 'TMP' -Value $oldTmp
+    Restore-EnvironmentVariable -Name 'XDG_CACHE_HOME' -Value $oldXdgCache
+    Restore-EnvironmentVariable -Name 'SCLK_OFFLINE' -Value $oldOffline
     if ($success) {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     } else {
