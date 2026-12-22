@@ -13,7 +13,19 @@ from pathlib import Path
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCLK = REPO_ROOT / "sclk"
+
+
+def resolve_sclk():
+    override = os.environ.get("SCLK_BIN")
+    if override:
+        path = Path(override)
+        if not path.is_absolute():
+            raise AssertionError("SCLK_BIN must be an absolute path")
+        return path
+    return REPO_ROOT / "target" / "debug" / "sclk"
+
+
+SCLK = resolve_sclk()
 CREATE = REPO_ROOT / "examples" / "create.gd"
 PLAYTEST = REPO_ROOT / "examples" / "playtest.gd"
 
