@@ -438,12 +438,22 @@ class RenderProbeTests(unittest.TestCase):
         cases = (
             ("Unknown", "", 0, "unknown", None),
             ("Mystery", "Mystery", 0, "unknown", None),
+            ("Unknown", "NVIDIA Corporation", 0, "unknown", None),
+            ("Mystery", "NVIDIA Corporation", 0, "unknown", None),
+            ("", "NVIDIA Corporation", 0, "unknown", None),
+            ("Unknown", "Microsoft Corporation", 0, "unknown", None),
+            ("Mystery", "Virtualization", 0, "unknown", None),
+            ("VMware SVGA II", "VMware, Inc.", 0, "unknown", None),
+            ("virgl", "", 0, "unknown", None),
+            ("virtio_gpu", "", 0, "unknown", None),
+            ("SVGA3D", "", 0, "unknown", None),
             ("GDI Generic", "Microsoft Corporation", 0, "software", True),
             ("NVIDIA GeForce RTX 4090", "NVIDIA Corporation", 0, "gpu", False),
+            ("AMD Radeon RX 7900 XTX", "AMD", 0, "gpu", False),
         )
-        for adapter, vendor, adapter_type, mode, software in cases:
-            with self.subTest(adapter=adapter):
-                result_path = self.tmp / f"probe-{adapter.replace(' ', '_')}.json"
+        for index, (adapter, vendor, adapter_type, mode, software) in enumerate(cases):
+            with self.subTest(adapter=adapter, vendor=vendor):
+                result_path = self.tmp / f"probe-{index}.json"
                 result_path.write_text(
                     json.dumps(
                         {
@@ -463,7 +473,7 @@ class RenderProbeTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 wrapper = self.write_probe_result_wrapper(
-                    self.tmp / f"wrapper-{adapter.replace(' ', '_')}", result_path
+                    self.tmp / f"wrapper-{index}", result_path
                 )
                 env = {"GODOT_BIN": str(wrapper), "DISPLAY": ":0"}
                 auto = self.run_sclk(["doctor"], env=env)
@@ -506,7 +516,10 @@ class RenderProbeTests(unittest.TestCase):
                     self.assertTrue(gpu_diag["probe_error"].strip())
                     self.assertIn("GPU rendering rejected", gpu_diag["probe_error"])
                     if mode == "unknown":
-                        self.assertIn("unknown OpenGL adapter", gpu_diag["probe_error"])
+                        if adapter:
+                            self.assertIn("unknown OpenGL adapter", gpu_diag["probe_error"])
+                        else:
+                            self.assertIn("no adapter name", gpu_diag["probe_error"])
                     else:
                         self.assertIn("software renderer detected", gpu_diag["probe_error"])
 

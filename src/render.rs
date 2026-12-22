@@ -220,8 +220,9 @@ pub async fn select(
         Err(ProbeFailure::Interrupted(signum)) => Err(Failure::Interrupted(signum)),
         Err(ProbeFailure::Failed(message)) => {
             if matches!(requested, Renderer::Gpu) {
-                return Err(Failure::Error(format!(
-                    "GPU rendering probe failed: {message}; use --renderer software or auto"
+                return Err(Failure::Error(gpu_probe_failure_message(
+                    cfg!(target_os = "linux"),
+                    &message,
                 )));
             }
             let native = NativeProbe {
@@ -246,8 +247,8 @@ pub async fn select(
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = native;
-                Err(Failure::Error(format!(
-                    "rendering is unavailable on this platform: native OpenGL probe failed: {message}; a graphical session with a hardware OpenGL adapter is required"
+                Err(Failure::Error(nonlinux_auto_probe_failure_message(
+                    &message,
                 )))
             }
         }
@@ -328,7 +329,6 @@ fn native_command(editor: &Path) -> Command {
     command
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn software_command_with_xvfb(xvfb: &Path, editor: &Path) -> Command {
     let mut command = Command::new(xvfb);
     command
@@ -339,6 +339,23 @@ fn software_command_with_xvfb(xvfb: &Path, editor: &Path) -> Command {
     command.env("LIBGL_ALWAYS_SOFTWARE", "1");
     crate::engine::clear_sclk_env(&mut command);
     command
+}
+
+fn gpu_probe_failure_message(linux: bool, message: &str) -> String {
+    if linux {
+        format!("GPU rendering probe failed: {message}; use --renderer software or auto")
+    } else {
+        format!(
+            "GPU rendering probe failed: {message}; run in a graphical session with working OpenGL drivers"
+        )
+    }
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn nonlinux_auto_probe_failure_message(message: &str) -> String {
+    format!(
+        "rendering is unavailable on this platform: native OpenGL probe failed: {message}; a graphical session with working OpenGL support is required"
+    )
 }
 
 fn platform_limitations() -> &'static [&'static str] {
@@ -446,24 +463,44 @@ fn is_software_adapter(name: &str, vendor: &str, adapter_type: Option<i64>) -> b
     PATTERNS.iter().any(|pattern| combined.contains(pattern))
 }
 
-fn has_hardware_evidence(name: &str, vendor: &str) -> bool {
-    const VENDORS: &[&str] = &[
-        "nvidia",
-        "amd",
-        "advanced micro devices",
-        "ati",
-        "intel",
-        "apple",
-        "qualcomm",
-        "arm",
-        "imagination",
-        "broadcom",
-        "mediatek",
-        "samsung",
-        "vivante",
-        "xilinx",
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let haystack = haystack.to_ascii_lowercase();
+    let word = word.to_ascii_lowercase();
+    let hay = haystack.as_bytes();
+    let needle = word.as_bytes();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return false;
+    }
+    for start in 0..=hay.len() - needle.len() {
+        if &hay[start..start + needle.len()] == needle {
+            let before_ok = start == 0 || !hay[start - 1].is_ascii_alphanumeric();
+            let after_ok = start + needle.len() == hay.len()
+                || !hay[start + needle.len()].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_virtual_adapter(name: &str, vendor: &str) -> bool {
+    const VIRTUAL: &[&str] = &[
         "vmware",
+        "virgl",
+        "virtio",
+        "svga",
+        "virtualbox",
+        "vbox",
+        "qemu",
+        "bochs",
+        "hyper-v",
     ];
+    let combined = format!("{name}\n{vendor}");
+    VIRTUAL.iter().any(|token| contains_word(&combined, token))
+}
+
+fn has_hardware_evidence(name: &str, vendor: &str) -> bool {
     const NAMES: &[&str] = &[
         "nvidia",
         "geforce",
@@ -472,26 +509,28 @@ fn has_hardware_evidence(name: &str, vendor: &str) -> bool {
         "rtx",
         "gtx",
         "radeon",
-        "amd ",
+        "firepro",
+        "firegl",
+        "instinct",
+        "amd",
         "intel",
         "iris",
-        "uhd graphics",
-        "hd graphics",
+        "arc",
         "apple",
         "qualcomm",
         "adreno",
         "mali",
         "powervr",
         "imagination",
-        "virgl",
-        "svga",
-        "virtio-gpu",
-        "vmware",
+        "videocore",
+        "vivante",
+        "xclipse",
     ];
-    let name = name.to_ascii_lowercase();
-    let vendor = vendor.to_ascii_lowercase();
-    VENDORS.iter().any(|pattern| vendor.contains(pattern))
-        || NAMES.iter().any(|pattern| name.contains(pattern))
+    let name = name.trim();
+    if name.is_empty() || is_virtual_adapter(name, vendor) {
+        return false;
+    }
+    NAMES.iter().any(|token| contains_word(name, token))
 }
 
 fn classify_adapter(report: &ProbeReport) -> AdapterKind {
@@ -992,6 +1031,24 @@ mod tests {
             classify_adapter(&report_with("", "Mesa", Some(0))),
             AdapterKind::Unknown
         );
+        for (name, vendor) in [
+            ("", "NVIDIA Corporation"),
+            ("Unknown", "NVIDIA Corporation"),
+            ("Mystery", "NVIDIA Corporation"),
+            ("Unknown", "Microsoft Corporation"),
+            ("Mystery", "Virtualization"),
+            ("Unknown", "Virtualization"),
+            ("VMware SVGA II", "VMware, Inc."),
+            ("virgl", ""),
+            ("virtio_gpu", ""),
+            ("SVGA3D", ""),
+        ] {
+            assert_eq!(
+                classify_adapter(&report_with(name, vendor, Some(0))),
+                AdapterKind::Unknown,
+                "{name} / {vendor}"
+            );
+        }
         assert_eq!(
             classify_adapter(&report_with(
                 "NVIDIA GeForce RTX 4090",
@@ -1000,6 +1057,36 @@ mod tests {
             )),
             AdapterKind::Unknown
         );
+        for (name, vendor) in [
+            ("NVIDIA GeForce RTX 4090", ""),
+            ("AMD Radeon RX 7900 XTX", "AMD"),
+            ("ATI Radeon HD 5870", "ATI Technologies Inc."),
+            ("Mesa Intel(R) Iris(R) Xe Graphics", "Intel"),
+            ("Apple M3 Max", "Apple"),
+            ("Qualcomm Adreno (TM) 740", "Qualcomm"),
+            ("Mali-G78", "ARM"),
+            ("PowerVR Rogue GE8320", "Imagination Technologies"),
+        ] {
+            assert_eq!(
+                classify_adapter(&report_with(name, vendor, Some(0))),
+                AdapterKind::Hardware,
+                "{name} / {vendor}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_linux_messages_do_not_suggest_software_or_require_hardware() {
+        let gpu = gpu_probe_failure_message(false, "no context");
+        assert!(!gpu.contains("--renderer software"), "{gpu}");
+        assert!(!gpu.contains("--renderer auto"), "{gpu}");
+        assert!(gpu.contains("graphical session"), "{gpu}");
+        let linux_gpu = gpu_probe_failure_message(true, "no context");
+        assert!(linux_gpu.contains("--renderer software"), "{linux_gpu}");
+
+        let auto = nonlinux_auto_probe_failure_message("no context");
+        assert!(!auto.contains("hardware OpenGL adapter"), "{auto}");
+        assert!(auto.contains("working OpenGL support"), "{auto}");
     }
 
     #[test]
