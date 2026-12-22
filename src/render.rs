@@ -489,8 +489,9 @@ fn is_virtual_adapter(name: &str, vendor: &str) -> bool {
         "qemu",
         "bochs",
         "hyper-v",
+        "paravirtual",
     ];
-    let combined = format!("{name}\n{vendor}");
+    let combined = format!("{name}\n{vendor}").to_ascii_lowercase();
     VIRTUAL.iter().any(|token| contains_word(&combined, token))
 }
 
@@ -1034,6 +1035,11 @@ mod tests {
             ("Mystery", "Virtualization"),
             ("Unknown", "Virtualization"),
             ("VMware SVGA II", "VMware, Inc."),
+            ("NVIDIA GeForce RTX 4090", "VMware, Inc."),
+            (
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Version 27.3 (Build 26C62))",
+                "Google Inc. (Apple)",
+            ),
             ("virgl", ""),
             ("virtio_gpu", ""),
             ("SVGA3D", ""),
