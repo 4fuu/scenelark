@@ -112,7 +112,7 @@ func _inspect(sdk, args: PackedStringArray) -> void:
 \tsdk.succeed(self, info)
 
 func _edit_second(sdk) -> void:
-\tvar scene: Node = sdk.load_scene("res://main.tscn").instantiate()
+\tvar scene: Node = sdk.load_scene("res://main.tscn").instantiate(PackedScene.GEN_EDIT_STATE_MAIN)
 \tvar runner: Node2D = sdk.find_node(scene, "Runner") as Node2D
 \trunner.position.x = 77.0
 \tvar marker := Node2D.new()
@@ -157,7 +157,7 @@ func _save_targets(sdk, args: PackedStringArray) -> void:
 func _reload_nested(sdk) -> void:
 \tvar first: PackedScene = sdk.load_scene("res://main.tscn")
 \tvar child: PackedScene = sdk.load_scene("res://player.tscn")
-\tvar child_scene: Node = child.instantiate()
+\tvar child_scene: Node = child.instantiate(PackedScene.GEN_EDIT_STATE_MAIN)
 \tvar hat: Node2D = sdk.find_node(child_scene, "Hat") as Node2D
 \that.position.x = 95.0
 \tvar save_error: int = sdk.save_scene(child_scene, "res://player.tscn")
@@ -416,6 +416,29 @@ class SdkTests(unittest.TestCase):
         )
         self.assert_clean(info)
         self.assertEqual(files(self.project), edited)
+
+    def test_edit_preserves_inherited_and_overridden_scripts(self):
+        self.make_project({
+            "main.tscn": NESTED_MAIN,
+            "player.tscn": NESTED_PLAYER,
+            "player.gd": NESTED_PLAYER_SCRIPT,
+            "next.gd": "extends Node2D\n",
+            "override.gd": "extends Node2D\n",
+        })
+        override = NESTED_MAIN.replace(
+            '[node name="Main"',
+            '[ext_resource type="Script" path="res://override.gd" id="2"]\n[node name="Main"',
+        ) + 'script = ExtResource("2")\n'
+        for parent, expected in ((NESTED_MAIN, "next.gd"), (override, "override.gd")):
+            with self.subTest(expected=expected):
+                (self.project / "main.tscn").write_text(parent)
+                child = self.project / "player.tscn"
+                child.write_text(NESTED_PLAYER)
+                self.assert_ok(self.run_sclk(["run", self.project, EDIT]))
+                child.write_text(NESTED_PLAYER.replace("player.gd", "next.gd"))
+                info = self.inspect("res://main.tscn", "Player")
+                self.assertEqual(info["script"], "res://" + expected)
+                self.assertEqual(info["position"], [137, 180])
 
     def test_nested_reload_with_parent_reference_reads_latest_child(self):
         self.make_project(

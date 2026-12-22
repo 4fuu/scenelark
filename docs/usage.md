@@ -29,7 +29,7 @@ func _initialize():
     sdk.succeed(self, {"scene": scene})
 ```
 
-The optional [SDK](../sdk/scenelark.gd) lives in a temporary directory for this invocation only. Use `load_scene`, instantiate the returned `PackedScene`, and use `find_node` on that instance. Set `owner` on new nodes you want to keep before `save_scene`. Check the returned `Error`. Never attach automation to a game node.
+The optional [SDK](../sdk/scenelark.gd) lives in a temporary directory for this invocation only. To edit an existing scene, load it fresh with `sdk.load_scene(path)` and call **`source.instantiate(PackedScene.GEN_EDIT_STATE_MAIN)`** as in [edit.gd](../examples/edit.gd). Ordinary runtime instances can accidentally pin inherited scripts when saved. Use `find_node` on the instance, set `owner` on new nodes you want to keep, and check the `Error` from `save_scene`. Godot may omit unpinned overrides equal to inherited values. The SDK rejects compressed binary scenes on overwrite. Keep automation off game nodes and use ordinary `instantiate()` for playtests.
 
 For input, call `press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `release_key(KEY_RIGHT)` on the SDK. Start at `process_frame` or `physics_frame` boundaries. `await sdk.capture_image(self)` waits for drawing and returns an image, or null without rendering. Save persistent results outside the temporary directory and the game. The playtest example expects a fresh absolute directory under an existing parent without symlinks, backslashes or dot components. Same-name projects can share Godot's `user://` and shader cache; give parallel Linux runs separate absolute `XDG_DATA_HOME` directories to isolate them.
 

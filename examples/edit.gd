@@ -24,7 +24,7 @@ func _initialize() -> void:
 	if source == null:
 		sdk.fail(self, "cannot load " + SCENE_PATH)
 		return
-	var scene = source.instantiate()
+	var scene = source.instantiate(PackedScene.GEN_EDIT_STATE_MAIN)
 	if scene == null:
 		sdk.fail(self, "cannot instantiate " + SCENE_PATH)
 		return
