@@ -1,17 +1,24 @@
 Pass a GDScript function body, not an expression. self is a fresh SceneTree;
 sdk is preloaded. Use return, not quit or sdk.succeed. JSON result: {ok,value}.
-Convert vectors to arrays and objects to fields. A returned false is a value;
-use push_error("reason") and return for a failed assertion. No sandbox or rollback.
+Convert vectors to arrays and objects to fields; other types stringify.
+A returned false is a value; use push_error("reason") and return for a failed
+assertion. Runtime and parse errors fail with diagnostics on stderr. No sandbox
+or rollback.
 
   sclk eval game 'return ProjectSettings.get_setting("application/run/main_scene")'
 sclk eval game <<'GD'
-var packed = sdk.load_scene("res://main.tscn")
-var scene = packed.instantiate()
-root.add_child(scene)
-await sdk.wait_physics_steps(self, 3)
-return scene.get_child_count()
+var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+if err != OK:
+    push_error(error_string(err))
+    return
+await scene_changed
+return {"scene": String(current_scene.name), "children": current_scene.get_child_count()}
 GD
 
-Start the first line of the body at column 1. Use --render for GPU resources.
-Search native APIs with sclk api AnimationPlayer --search play. For top-level
-functions, classes, or a custom exit protocol, use sclk guide run instead.
+Start the first line of the body at column 1. The body is reindented one level
+(leading tabs become four spaces); lines inside triple-quoted strings are kept
+verbatim, so multiline text is not rewritten. Escaped newlines like "\n" are also
+safe. Generated task.gd starts your body at line 3: subtract 2 from task.gd line
+numbers in diagnostics. Use --render for GPU resources and sclk guide run for
+full scripts or custom exit protocols. Project scripts: sclk api --project game.
+Native APIs: sclk api AnimationPlayer --search play.

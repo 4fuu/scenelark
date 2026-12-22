@@ -1,17 +1,23 @@
 Use an external .gd file outside the game. res:// is the project. The script
-runs as a SceneTree, not an EditorPlugin. Pass arguments after --. Example:
+runs as a SceneTree, not an EditorPlugin. Pass arguments after --.
 
-  extends SceneTree
-  func _initialize():
-      var sdk = load(OS.get_environment("SCLK_SDK"))
-      var args = OS.get_cmdline_user_args()
-      if args.is_empty():
-          sdk.fail(self, "expected a resource path")
-          return
-      sdk.succeed(self, {"exists": ResourceLoader.exists(args[0])})
+Example probe.gd (copy the lines from # BEGIN to # END verbatim):
+# BEGIN probe.gd
+extends SceneTree
 
-Save as probe.gd; run sclk run game probe.gd -- res://main.tscn
+func _initialize():
+    var sdk = load(OS.get_environment("SCLK_SDK"))
+    var args = OS.get_cmdline_user_args()
+    if args.is_empty():
+        sdk.fail(self, "expected a resource path")
+        return
+    sdk.succeed(self, {"exists": ResourceLoader.exists(args[0])})
+# END probe.gd
+
+Save it as probe.gd outside the project and run:
+  sclk run game probe.gd -- res://main.tscn
 Finish exactly once. The SDK writes SCLK_RESULT then calls quit. Without it,
 write one UTF-8 JSON object with ok:true or ok:false and error to SCLK_RESULT,
 close it, then quit. Nonzero exit, engine error diagnostics and timeout fail.
-Keep diagnostics enabled. No background jobs. Use sclk example edit for a full file.
+Keep diagnostics enabled. No background jobs. Use sclk example edit for a full
+file and sclk guide sdk for exact helper source.

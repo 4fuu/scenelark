@@ -1,0 +1,11 @@
+Import assets, UID sidecars and global class caches in place.
+  sclk import game
+  sclk import game --timeout 600
+Runs the selected Godot editor with --headless --path . --import. It writes
+.godot caches and .uid sidecars inside the project and needs project.godot;
+close the Godot editor and take a snapshot first. Run it after adding assets or
+scripts with class_name before play, eval or inspect need them. Output is
+{ok:true, project:canonical_path}. Godot progress and diagnostics go to stderr;
+detected engine errors fail the command. Timeout defaults to 300 seconds (max
+86400). Import does not edit scripts or scenes, and failed imports can leave
+partial cache files behind.

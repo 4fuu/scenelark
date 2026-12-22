@@ -7,7 +7,7 @@ mod supervisor;
 mod tree;
 mod workspace;
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -24,7 +24,11 @@ async fn dispatch() -> Result<String, Failure> {
     use cli::{Example, Topic};
     match cli::parse()? {
         cli::Command::Guide { topic } => Ok(match topic {
-            None => include_str!("../docs/start.txt"),
+            None | Some(Topic::Start) => include_str!("../docs/start.txt"),
+            Some(Topic::Api) => include_str!("../docs/api.txt"),
+            Some(Topic::Inspect) => include_str!("../docs/inspect.txt"),
+            Some(Topic::Capture) => include_str!("../docs/capture.txt"),
+            Some(Topic::Import) => include_str!("../docs/import.txt"),
             Some(Topic::Eval) => include_str!("../docs/eval.txt"),
             Some(Topic::Run) => include_str!("../docs/run.txt"),
             Some(Topic::Edit) => include_str!("../docs/edit.txt"),
@@ -41,16 +45,54 @@ async fn dispatch() -> Result<String, Failure> {
         }
         .trim_end()
         .into()),
-        cli::Command::Api { class, search } => {
-            let empty = tempfile::tempdir()?;
-            builtin(
-                empty.path(),
-                include_str!("../sdk/api.gd"),
-                vec![class.unwrap_or_default(), search.unwrap_or_default()],
-                false,
-                Duration::from_secs(60),
-            )
-            .await
+        cli::Command::Api {
+            class,
+            search,
+            project,
+        } => {
+            if let Some(value) = search.as_deref() {
+                if value.trim().is_empty() {
+                    return Err(Failure::Error("search text must not be empty".into()));
+                }
+            }
+            match project {
+                Some(project) => {
+                    let game = project::Project::open(&project)?;
+                    if !game.root.join("project.godot").is_file() {
+                        return Err(Failure::Error(
+                            "api --project requires project.godot".into(),
+                        ));
+                    }
+                    builtin(
+                        &game,
+                        include_str!("../sdk/api.gd"),
+                        vec![
+                            class.unwrap_or_default(),
+                            search.unwrap_or_default(),
+                            "project".into(),
+                        ],
+                        false,
+                        Duration::from_secs(60),
+                    )
+                    .await
+                }
+                None => {
+                    let empty = tempfile::tempdir()?;
+                    let game = project::Project::open(empty.path())?;
+                    builtin(
+                        &game,
+                        include_str!("../sdk/api.gd"),
+                        vec![
+                            class.unwrap_or_default(),
+                            search.unwrap_or_default(),
+                            "engine".into(),
+                        ],
+                        false,
+                        Duration::from_secs(60),
+                    )
+                    .await
+                }
+            }
         }
         cli::Command::Import { project, timeout } => {
             let game = project::Project::open(&project)?;
@@ -62,17 +104,26 @@ async fn dispatch() -> Result<String, Failure> {
                 .current_dir(&game.root)
                 .args(["--path", ".", "--import"]);
             supervisor::execute(command, timeout).await?;
-            Ok(json!({"ok": true, "project": project}).to_string())
+            Ok(json!({"ok": true, "project": game.root}).to_string())
         }
         cli::Command::Inspect {
             project,
             scene,
             node,
+            search,
+            runtime,
         } => {
+            if let Some(value) = search.as_deref() {
+                if value.trim().is_empty() {
+                    return Err(Failure::Error("search text must not be empty".into()));
+                }
+            }
+            let game = project::Project::open(&project)?;
+            let mode = if runtime { "runtime" } else { "saved" };
             builtin(
-                &project,
+                &game,
                 include_str!("../sdk/inspect.gd"),
-                vec![scene, node],
+                vec![scene, node, mode.into(), search.unwrap_or_default()],
                 false,
                 Duration::from_secs(60),
             )
@@ -80,41 +131,42 @@ async fn dispatch() -> Result<String, Failure> {
         }
         cli::Command::Capture {
             project,
-            scene,
             output,
+            scene,
             steps,
         } => {
-            let parent = output
+            let game = project::Project::open(&project)?;
+            let resolved = resolve_capture_output(&game.root, &output)?;
+            let parent = resolved
                 .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."))
-                .canonicalize()?;
-            if project::inside(&parent, &project.canonicalize()?)?
-                || output.extension().is_none_or(|ext| ext != "png")
-                || output.symlink_metadata().is_ok()
-            {
-                return Err(Failure::Error(
-                    "choose a new .png file outside the project".into(),
-                ));
-            }
-            let staging = tempfile::tempdir_in(&parent)?;
+                .ok_or_else(|| Failure::Error("output must have a parent directory".into()))?;
+            let staging = tempfile::tempdir_in(parent).map_err(|err| {
+                Failure::Error(format!(
+                    "cannot create staging directory in {}: {err}",
+                    parent.display()
+                ))
+            })?;
             let image = staging.path().join("frame.png");
-            let path = godot_path(&image)?;
-            if path.contains("%20") || (!cfg!(windows) && path.contains('\\')) {
-                return Err(Failure::Error("ambiguous output directory".into()));
-            }
+            let image_path = godot_path(&image)?;
+            check_godot_arg(&image_path, "output directory")?;
             let result = builtin(
-                &project,
+                &game,
                 include_str!("../sdk/capture.gd"),
-                vec![scene, path, steps.to_string()],
+                vec![scene, image_path, steps.to_string()],
                 true,
                 Duration::from_secs(60),
             )
             .await?;
-            let mut value: serde_json::Value =
-                serde_json::from_str(&result).map_err(|e| Failure::Error(e.to_string()))?;
-            std::fs::hard_link(image, &output)?;
-            value["output"] = json!(output);
+            let mut value: serde_json::Value = serde_json::from_str(&result)
+                .map_err(|err| Failure::Error(format!("capture returned invalid JSON: {err}")))?;
+            std::fs::hard_link(&image, &resolved).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    Failure::Error(format!("output already exists: {}", output.display()))
+                } else {
+                    Failure::Error(format!("cannot publish output {}: {err}", output.display()))
+                }
+            })?;
+            value["output"] = json!(resolved);
             Ok(value.to_string())
         }
         cli::Command::Eval {
@@ -123,6 +175,7 @@ async fn dispatch() -> Result<String, Failure> {
             render,
             timeout,
         } => {
+            let game = project::Project::open(&project)?;
             let body = match code {
                 Some(code) => code,
                 None => std::io::read_to_string(std::io::stdin())?,
@@ -132,15 +185,14 @@ async fn dispatch() -> Result<String, Failure> {
                     "expected a GDScript body; see sclk guide eval".into(),
                 ));
             }
-            let mut script = String::from(include_str!("../sdk/eval.gd.in"));
-            script.push('\n');
-            for line in body.lines() {
-                let rest = line.trim_start_matches('\t');
-                script.push_str(&"    ".repeat(1 + line.len() - rest.len()));
-                script.push_str(rest);
-                script.push('\n');
+            let script = build_eval_script(&body);
+            match builtin(&game, &script, vec![], render, timeout).await {
+                Ok(value) => Ok(value),
+                Err(Failure::Error(message)) => Err(Failure::Error(format!(
+                    "{message}; eval body starts at task.gd line 3 (subtract 2 from task.gd line numbers)"
+                ))),
+                Err(other) => Err(other),
             }
-            builtin(&project, &script, vec![], render, timeout).await
         }
         cli::Command::Engine(action) => {
             let path = match action {
@@ -184,22 +236,190 @@ fn godot_path(path: &Path) -> Result<String, Failure> {
     Ok(path.into())
 }
 
+fn check_godot_arg(path: &str, label: &str) -> Result<(), Failure> {
+    let bytes = path.as_bytes();
+    let leading = bytes.iter().take_while(|&&byte| byte <= 32).count();
+    let trailing = bytes.iter().rev().take_while(|&&byte| byte <= 32).count();
+    if leading != 0
+        || trailing != 0
+        || path.contains("%20")
+        || path.contains('\r')
+        || path.contains('\n')
+        || (cfg!(unix) && path.contains('\\'))
+    {
+        return Err(Failure::Error(format!(
+            "{label} path would be changed by Godot: {path}"
+        )));
+    }
+    Ok(())
+}
+
+fn resolve_capture_output(project_root: &Path, output: &Path) -> Result<PathBuf, Failure> {
+    if output.as_os_str().is_empty() {
+        return Err(Failure::Error(
+            "capture requires an output .png path".into(),
+        ));
+    }
+    let text = output
+        .to_str()
+        .ok_or_else(|| Failure::Error("output path must be valid UTF-8".into()))?;
+    if text.ends_with('/') || (cfg!(unix) && text.contains('\\')) {
+        return Err(Failure::Error(format!(
+            "output must name a new .png file: {text}"
+        )));
+    }
+    if text
+        .split(['/', '\\'])
+        .any(|part| part == "." || part == "..")
+        || output
+            .components()
+            .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Err(Failure::Error(format!(
+            "output path must not contain '.' or '..' components: {text}"
+        )));
+    }
+    let extension = output.extension().and_then(|value| value.to_str());
+    if extension.is_none_or(|value| !value.eq_ignore_ascii_case("png")) {
+        return Err(Failure::Error(format!("output must end with .png: {text}")));
+    }
+    let file_name = output
+        .file_name()
+        .ok_or_else(|| Failure::Error(format!("output must name a file: {text}")))?;
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = parent.canonicalize().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            Failure::Error(format!(
+                "output directory does not exist: {}",
+                parent.display()
+            ))
+        } else {
+            Failure::Error(format!(
+                "cannot resolve output directory {}: {err}",
+                parent.display()
+            ))
+        }
+    })?;
+    if !canonical_parent.is_dir() {
+        return Err(Failure::Error(format!(
+            "output parent is not a directory: {}",
+            parent.display()
+        )));
+    }
+    if project::inside(&canonical_parent, project_root)? {
+        return Err(Failure::Error(format!(
+            "output must be outside the project: {text}"
+        )));
+    }
+    let resolved = canonical_parent.join(file_name);
+    if let Ok(metadata) = resolved.symlink_metadata() {
+        if metadata.file_type().is_symlink() {
+            return Err(Failure::Error(format!(
+                "output must not be a symlink: {text}"
+            )));
+        }
+        return Err(Failure::Error(format!("output already exists: {text}")));
+    }
+    Ok(resolved)
+}
+
+fn build_eval_script(body: &str) -> String {
+    let mut script = String::from(include_str!("../sdk/eval.gd.in"));
+    if !script.ends_with('\n') {
+        script.push('\n');
+    }
+    let mut triple: Option<char> = None;
+    for line in body.lines() {
+        let inside_triple = triple.is_some();
+        if inside_triple {
+            script.push_str(line);
+            script.push('\n');
+        } else if line.trim().is_empty() {
+            script.push('\n');
+        } else {
+            let rest = line.trim_start_matches('\t');
+            let tabs = line.len() - rest.len();
+            script.push_str(&"    ".repeat(1 + tabs));
+            script.push_str(rest);
+            script.push('\n');
+        }
+        scan_triple(line, &mut triple);
+    }
+    script
+}
+
+fn scan_triple(line: &str, triple: &mut Option<char>) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut index = 0;
+    let mut quote: Option<char> = None;
+    while index < chars.len() {
+        let character = chars[index];
+        if let Some(delimiter) = *triple {
+            if character == '\\' {
+                index += 2;
+                continue;
+            }
+            if character == delimiter
+                && index + 2 < chars.len()
+                && chars[index + 1] == delimiter
+                && chars[index + 2] == delimiter
+            {
+                *triple = None;
+                index += 3;
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        if let Some(mark) = quote {
+            if character == '\\' {
+                index += 2;
+                continue;
+            }
+            if character == mark {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '#' {
+            break;
+        }
+        if character == '"' || character == '\'' {
+            if index + 2 < chars.len()
+                && chars[index + 1] == character
+                && chars[index + 2] == character
+            {
+                *triple = Some(character);
+                index += 3;
+                continue;
+            }
+            quote = Some(character);
+            index += 1;
+            continue;
+        }
+        index += 1;
+    }
+}
+
 async fn builtin(
-    project: &Path,
+    game: &project::Project,
     source: &str,
     args: Vec<String>,
     render: bool,
     timeout: Duration,
 ) -> Result<String, Failure> {
-    let game = project::Project::open(project)?;
     let scratch = game.scratch()?;
     let script = scratch.path().join("task.gd");
     std::fs::write(&script, source)?;
     execute(
-        &game,
+        game,
         &scratch,
         cli::Run {
-            project: project.into(),
+            project: game.root.clone(),
             entry: script,
             args: args.into_iter().map(Into::into).collect(),
             render,
