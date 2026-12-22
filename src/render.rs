@@ -464,24 +464,18 @@ fn is_software_adapter(name: &str, vendor: &str, adapter_type: Option<i64>) -> b
 }
 
 fn contains_word(haystack: &str, word: &str) -> bool {
-    let haystack = haystack.to_ascii_lowercase();
-    let word = word.to_ascii_lowercase();
-    let hay = haystack.as_bytes();
-    let needle = word.as_bytes();
-    if needle.is_empty() || needle.len() > hay.len() {
-        return false;
-    }
-    for start in 0..=hay.len() - needle.len() {
-        if &hay[start..start + needle.len()] == needle {
-            let before_ok = start == 0 || !hay[start - 1].is_ascii_alphanumeric();
-            let after_ok = start + needle.len() == hay.len()
-                || !hay[start + needle.len()].is_ascii_alphanumeric();
-            if before_ok && after_ok {
-                return true;
-            }
-        }
-    }
-    false
+    haystack.match_indices(word).any(|(start, matched)| {
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|character| !character.is_ascii_alphanumeric());
+        let end = start + matched.len();
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|character| !character.is_ascii_alphanumeric());
+        before_ok && after_ok
+    })
 }
 
 fn is_virtual_adapter(name: &str, vendor: &str) -> bool {
@@ -495,8 +489,9 @@ fn is_virtual_adapter(name: &str, vendor: &str) -> bool {
         "qemu",
         "bochs",
         "hyper-v",
+        "paravirtual",
     ];
-    let combined = format!("{name}\n{vendor}");
+    let combined = format!("{name}\n{vendor}").to_ascii_lowercase();
     VIRTUAL.iter().any(|token| contains_word(&combined, token))
 }
 
@@ -526,11 +521,11 @@ fn has_hardware_evidence(name: &str, vendor: &str) -> bool {
         "vivante",
         "xclipse",
     ];
-    let name = name.trim();
-    if name.is_empty() || is_virtual_adapter(name, vendor) {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() || is_virtual_adapter(&name, vendor) {
         return false;
     }
-    NAMES.iter().any(|token| contains_word(name, token))
+    NAMES.iter().any(|token| contains_word(&name, token))
 }
 
 fn classify_adapter(report: &ProbeReport) -> AdapterKind {
@@ -576,6 +571,7 @@ fn probe_hardware_ok(report: &ProbeReport) -> Result<(), String> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn software_probe_ok(report: &ProbeReport) -> Result<(), String> {
     match classify_adapter(report) {
         AdapterKind::Software => Ok(()),
@@ -1039,6 +1035,11 @@ mod tests {
             ("Mystery", "Virtualization"),
             ("Unknown", "Virtualization"),
             ("VMware SVGA II", "VMware, Inc."),
+            ("NVIDIA GeForce RTX 4090", "VMware, Inc."),
+            (
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Version 27.3 (Build 26C62))",
+                "Google Inc. (Apple)",
+            ),
             ("virgl", ""),
             ("virtio_gpu", ""),
             ("SVGA3D", ""),
@@ -1073,6 +1074,16 @@ mod tests {
                 "{name} / {vendor}"
             );
         }
+    }
+
+    #[test]
+    fn contains_word_requires_ascii_word_boundaries() {
+        assert!(contains_word("nvidia geforce rtx 4090", "rtx"));
+        assert!(contains_word("mali-g78", "mali"));
+        assert!(contains_word("virtio_gpu", "virtio"));
+        assert!(!contains_word("microsoft corporation", "ati"));
+        assert!(!contains_word("virtualization", "ati"));
+        assert!(!contains_word("unknown", "nvidia"));
     }
 
     #[test]
