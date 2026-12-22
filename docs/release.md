@@ -45,11 +45,13 @@ Use Python 3.11+ with timezone data, Git, and an authenticated GitHub CLI.
 
 The release workflow updates the tap and bucket automatically; do not edit
 `Formula/sclk.rb` or `bucket/sclk.json` by hand. Only the `.in` templates are
-tracked before the first release. If a run fails before the atomic push,
-dispatch a new run from `main` for the same version. If it fails after the
-atomic push but before creating the release, remove that unpublished tag
-before retrying, or publish a new revision. Never move a tag that already has
-a release.
+tracked before the first release. If a release run is interrupted, first
+inspect the remote state read-only: the current `main` commit, whether the tag
+exists and where it points, whether a GitHub release or draft exists for that
+tag, and which assets were uploaded. Do not delete or move a tag as a first
+response. If the interrupted release cannot be completed safely, publish a new
+revision instead. Never move a tag that already has a release or replace
+published assets.
 
 ## Local dry run (no publication)
 

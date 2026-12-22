@@ -79,3 +79,17 @@ jobs:
             throw "Missing installed binary: $binary"
           }
           python tests/smoke-install.py "$binary" "$env:VERSION"
+          $shim = Get-Command sclk -CommandType Application -ErrorAction Stop
+          $shimsDir = Join-Path $env:SCOOP 'shims'
+          if (-not $shim.Source.StartsWith($shimsDir, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "sclk on PATH resolved outside Scoop shims: $($shim.Source)"
+          }
+          $shimOutput = & $shim.Source --version
+          $shimExit = $LASTEXITCODE
+          if ($shimExit -ne 0) {
+            throw "sclk shim exited with code $shimExit"
+          }
+          $shimVersion = ($shimOutput | Out-String).Trim()
+          if ($shimVersion -ne "sclk $env:VERSION") {
+            throw "Unexpected sclk shim version: $shimVersion"
+          }
