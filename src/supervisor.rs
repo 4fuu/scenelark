@@ -1,17 +1,25 @@
+use std::collections::VecDeque;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use regex::Regex;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::signal::unix::Signal;
 use tokio::task::{JoinError, JoinSet};
 
 const ADJACENT_DIAGNOSTIC_LINES: usize = 32;
 const MAX_DIAGNOSTIC_LINE: usize = 64 * 1024;
+const LINE_HEAD_BYTES: usize = MAX_DIAGNOSTIC_LINE / 2;
+const LINE_TAIL_BYTES: usize = MAX_DIAGNOSTIC_LINE - LINE_HEAD_BYTES;
 const READ_CHUNK: usize = 16 * 1024;
-const FINAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+const QUEUE_CHUNKS: usize = 64;
+const FINAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -50,7 +58,9 @@ struct DiagnosticScanner {
     pending: Option<Pending>,
     awaiting_backtrace: Option<String>,
     error: Option<String>,
-    line: Vec<u8>,
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    skip_lf: bool,
 }
 
 impl DiagnosticScanner {
@@ -59,30 +69,57 @@ impl DiagnosticScanner {
             return;
         }
         for &byte in bytes {
-            if byte == b'\n' {
+            if self.skip_lf {
+                self.skip_lf = false;
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            if byte == b'\n' || byte == b'\r' {
+                self.skip_lf = byte == b'\r';
                 self.end_line();
                 if self.error.is_some() {
                     return;
                 }
-            } else if self.line.len() < MAX_DIAGNOSTIC_LINE {
-                self.line.push(byte);
+            } else {
+                self.push(byte);
             }
         }
     }
 
+    fn push(&mut self, byte: u8) {
+        if self.head.len() < LINE_HEAD_BYTES {
+            self.head.push(byte);
+        } else {
+            if self.tail.len() == LINE_TAIL_BYTES {
+                self.tail.pop_front();
+            }
+            self.tail.push_back(byte);
+        }
+    }
+
+    fn has_line(&self) -> bool {
+        !self.head.is_empty() || !self.tail.is_empty()
+    }
+
+    fn take_line(&mut self) -> Vec<u8> {
+        let mut line = std::mem::take(&mut self.head);
+        line.extend(std::mem::take(&mut self.tail));
+        line
+    }
+
     fn finish(&mut self) {
-        if self.error.is_none() && !self.line.is_empty() {
+        if self.error.is_none() && self.has_line() {
             self.end_line();
         }
-        self.line.clear();
+        self.head.clear();
+        self.tail.clear();
+        self.skip_lf = false;
         self.awaiting_backtrace = None;
     }
 
     fn end_line(&mut self) {
-        let mut line = std::mem::take(&mut self.line);
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
+        let line = self.take_line();
         self.process_line(&String::from_utf8_lossy(&line));
     }
 
@@ -132,6 +169,41 @@ impl DiagnosticScanner {
     }
 }
 
+#[derive(Default)]
+struct WriterState {
+    done: AtomicBool,
+    error: Mutex<Option<String>>,
+}
+
+impl WriterState {
+    fn is_done(&self) -> bool {
+        self.done.load(Ordering::SeqCst)
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+}
+
+fn writer_loop(rx: Receiver<Vec<u8>>, state: Arc<WriterState>) {
+    use std::io::Write;
+    while let Ok(chunk) = rx.recv() {
+        let mut stderr = std::io::stderr().lock();
+        if let Err(error) = stderr.write_all(&chunk).and_then(|_| stderr.flush()) {
+            *state
+                .error
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) =
+                Some(format!("failed to forward Godot output: {error}"));
+            break;
+        }
+    }
+    state.done.store(true, Ordering::SeqCst);
+}
+
 pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
     let mut cmd = cmd;
     cmd.stdin(Stdio::null())
@@ -144,6 +216,14 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|error| Failure::Error(format!("failed to install signal handler: {error}")))?;
 
+    let (writer_tx, writer_rx) = sync_channel::<Vec<u8>>(QUEUE_CHUNKS);
+    let writer_state = Arc::new(WriterState::default());
+    let thread_state = Arc::clone(&writer_state);
+    thread::Builder::new()
+        .name("sclk-stderr".to_string())
+        .spawn(move || writer_loop(writer_rx, thread_state))
+        .map_err(|error| Failure::Error(format!("failed to start output writer: {error}")))?;
+
     let mut child = cmd
         .spawn()
         .map_err(|error| Failure::Error(format!("failed to start Godot: {error}")))?;
@@ -153,8 +233,8 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
 
     let scanner = Arc::new(Mutex::new(DiagnosticScanner::default()));
     let mut readers = JoinSet::new();
-    readers.spawn(forward(stdout, None));
-    readers.spawn(forward(stderr, Some(Arc::clone(&scanner))));
+    readers.spawn(forward(stdout, None, writer_tx.clone()));
+    readers.spawn(forward(stderr, Some(Arc::clone(&scanner)), writer_tx));
 
     let sleep = tokio::time::sleep(timeout);
     tokio::pin!(sleep);
@@ -184,7 +264,14 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
             (None, false, Some(signum))
         }
     };
-    let drained = drain_readers(&mut readers, &scanner).await;
+    let drained = drain_readers(
+        &mut readers,
+        &scanner,
+        &writer_state,
+        &mut sigint,
+        &mut sigterm,
+    )
+    .await;
     if let Some(signum) = signum {
         return Err(Failure::Interrupted(signum));
     }
@@ -216,6 +303,7 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
 async fn forward<R>(
     mut reader: R,
     scanner: Option<Arc<Mutex<DiagnosticScanner>>>,
+    sender: SyncSender<Vec<u8>>,
 ) -> Result<(), Failure>
 where
     R: AsyncRead + Unpin,
@@ -229,13 +317,13 @@ where
         if count == 0 {
             break;
         }
-        forward_bytes(&buffer[..count])?;
         if let Some(scanner) = &scanner {
             scanner
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .feed(&buffer[..count]);
         }
+        send_chunk(&sender, &buffer[..count]).await?;
     }
     if let Some(scanner) = scanner {
         scanner
@@ -246,13 +334,22 @@ where
     Ok(())
 }
 
-fn forward_bytes(bytes: &[u8]) -> Result<(), Failure> {
-    use std::io::Write;
-    let mut stderr = std::io::stderr().lock();
-    stderr
-        .write_all(bytes)
-        .and_then(|_| stderr.flush())
-        .map_err(|error| Failure::Error(format!("failed to forward Godot output: {error}")))
+async fn send_chunk(sender: &SyncSender<Vec<u8>>, bytes: &[u8]) -> Result<(), Failure> {
+    let mut chunk = bytes.to_vec();
+    loop {
+        chunk = match sender.try_send(chunk) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Full(returned)) => {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                returned
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                return Err(Failure::Error(
+                    "failed to forward Godot output: writer stopped".to_string(),
+                ));
+            }
+        };
+    }
 }
 
 fn kill_group(pgid: i32) {
@@ -274,36 +371,69 @@ fn join_failure(joined: Result<Result<(), Failure>, JoinError>) -> Option<Failur
     }
 }
 
+async fn pending_signal(sigint: &mut Signal, sigterm: &mut Signal) -> Option<i32> {
+    tokio::select! {
+        biased;
+        _ = sigint.recv() => Some(libc::SIGINT),
+        _ = sigterm.recv() => Some(libc::SIGTERM),
+        _ = std::future::ready(()) => None,
+    }
+}
+
 async fn drain_readers(
     readers: &mut JoinSet<Result<(), Failure>>,
     scanner: &Arc<Mutex<DiagnosticScanner>>,
+    writer: &Arc<WriterState>,
+    sigint: &mut Signal,
+    sigterm: &mut Signal,
 ) -> Result<(), Failure> {
     let mut failure = None;
+    let mut outcome = Ok(());
     let deadline = tokio::time::sleep(FINAL_DRAIN_TIMEOUT);
     tokio::pin!(deadline);
     loop {
+        let readers_done = readers.is_empty();
+        let writer_done = writer.is_done();
+        if readers_done && writer_done {
+            break;
+        }
         tokio::select! {
-            joined = readers.join_next() => match joined {
-                None => break,
-                Some(joined) => if failure.is_none() {
-                    failure = join_failure(joined);
-                },
-            },
-            _ = &mut deadline => {
-                readers.abort_all();
-                while let Some(joined) = readers.try_join_next() {
+            joined = readers.join_next(), if !readers_done => {
+                if let Some(joined) = joined {
                     if failure.is_none() {
                         failure = join_failure(joined);
                     }
                 }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(2)), if !writer_done => {}
+            _ = sigint.recv() => {
+                outcome = Err(Failure::Interrupted(libc::SIGINT));
+                break;
+            }
+            _ = sigterm.recv() => {
+                outcome = Err(Failure::Interrupted(libc::SIGTERM));
+                break;
+            }
+            _ = &mut deadline => {
+                outcome = Err(Failure::Error(
+                    "timed out draining Godot output".to_string(),
+                ));
                 break;
             }
         }
     }
+    readers.abort_all();
     scanner
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .finish();
+    outcome?;
+    if let Some(signum) = pending_signal(sigint, sigterm).await {
+        return Err(Failure::Interrupted(signum));
+    }
+    if let Some(error) = writer.take_error() {
+        return Err(Failure::Error(error));
+    }
     failure.map_or(Ok(()), Err)
 }
 
@@ -380,6 +510,33 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_scanner_splits_cr_and_crlf_once() {
+        let mut scanner = DiagnosticScanner::default();
+        scanner.feed(b"progress\rERROR: probe\r");
+        scanner.feed(b"\n   at: fake (fake.gd:1)\r");
+        scanner.feed(b"\n");
+        scanner.finish();
+        assert_eq!(scanner.error.as_deref(), Some("ERROR: probe"));
+
+        let mut within = String::from("ERROR: boom\r\n");
+        for _ in 0..31 {
+            within.push_str("filler\r\n");
+        }
+        within.push_str("   at: fake (fake.gd:1)\r\n");
+        assert_eq!(
+            scanner_for(within.as_bytes()).error.as_deref(),
+            Some("ERROR: boom")
+        );
+
+        let mut beyond = String::from("ERROR: boom\r\n");
+        for _ in 0..32 {
+            beyond.push_str("filler\r\n");
+        }
+        beyond.push_str("   at: fake (fake.gd:1)\r\n");
+        assert!(scanner_for(beyond.as_bytes()).error.is_none());
+    }
+
+    #[test]
     fn diagnostic_scanner_handles_split_chunks_and_bounds_long_lines() {
         let mut scanner = DiagnosticScanner::default();
         scanner.feed(b"ERR");
@@ -398,7 +555,18 @@ mod tests {
         let header = scanner.error.as_deref().expect("header detected");
         assert!(header.starts_with("ERROR: long "));
         assert!(header.len() <= MAX_DIAGNOSTIC_LINE);
-        assert!(scanner.line.is_empty());
+        assert!(!scanner.has_line());
+    }
+
+    #[test]
+    fn diagnostic_scanner_keeps_long_location_line_head_and_tail() {
+        let mut scanner = DiagnosticScanner::default();
+        scanner.feed(b"ERROR: boom\n   at: ");
+        scanner.feed(&vec![b'x'; 70_000]);
+        scanner.feed(b" (file:1)\n");
+        scanner.finish();
+        assert_eq!(scanner.error.as_deref(), Some("ERROR: boom"));
+        assert!(!scanner.has_line());
     }
 
     #[tokio::test]
@@ -446,7 +614,14 @@ mod tests {
         let mut readers = JoinSet::new();
         readers.spawn(async { panic!("reader exploded") });
         let scanner = Arc::new(Mutex::new(DiagnosticScanner::default()));
-        let result = drain_readers(&mut readers, &scanner).await;
+        let writer = Arc::new(WriterState::default());
+        writer.done.store(true, Ordering::SeqCst);
+        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            .expect("sigint");
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("sigterm");
+        let result =
+            drain_readers(&mut readers, &scanner, &writer, &mut sigint, &mut sigterm).await;
         assert!(matches!(
             result,
             Err(Failure::Error(message)) if message.contains("panicked")
