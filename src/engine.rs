@@ -418,7 +418,8 @@ async fn select_for_run(offline: bool, project: &Path) -> Result<PathBuf, Failur
     };
     match crate::installer::install(offline, Some(project)) {
         Ok(path) => Ok(path),
-        Err(error) => Err(Failure::Error(format!("{reason}; {error}"))),
+        Err(Failure::Interrupted(signal)) => Err(Failure::Interrupted(signal)),
+        Err(Failure::Error(error)) => Err(Failure::Error(format!("{reason}; {error}"))),
     }
 }
 
