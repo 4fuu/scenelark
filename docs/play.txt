@@ -33,9 +33,14 @@ GD
 For other games replace the scene and node paths. Call a script method on the
 live node after scene_changed. Runtime snippets use sdk.load_runtime_scene() so
 shared resources stay shared like a direct game run; sdk.load_scene() keeps deep
-refresh for editing. sdk.click(self, Vector2(80, 40)) dispatches mouse motion,
-press and release through Input so both GUI controls and Input polling/actions
-observe one click; await it. It does not move the OS cursor. Use
+refresh for editing. sdk.click(self, Vector2(80, 40)) takes window pixel
+coordinates and dispatches mouse motion, press and release through Input so both
+GUI controls and Input polling/actions observe one click; await it. It does not
+move the OS cursor. For an ordinary root-canvas button, if the root viewport is
+scaled (for example stretch mode viewport), convert its logical center with
+root.get_final_transform() * button.get_global_rect().get_center() before
+clicking. For example a 320x200 logical viewport in a 640x400 window maps
+center (210, 140) to window position (420, 280). Use
 await sdk.capture_image(self) after input and check both state and pixels. Hold
 and release every key you press. sclk inspect game --runtime reports live state
 without writing a script.

@@ -78,6 +78,9 @@ static func release_key(keycode: Key) -> void:
 
 ## Dispatch a synthetic mouse move, press and release through Input so GUI
 ## controls and Input polling/actions observe one click. Does not move the OS cursor.
+## Position is in window pixels. For an ordinary root-canvas control in a scaled
+## root viewport (for example CONTENT_SCALE_MODE_VIEWPORT), pass
+## root.get_final_transform() * control.get_global_rect().get_center().
 static func click(tree: SceneTree, position: Vector2, button: MouseButton = MOUSE_BUTTON_LEFT) -> void:
 	var motion := InputEventMouseMotion.new()
 	motion.position = position
