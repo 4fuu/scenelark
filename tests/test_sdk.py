@@ -46,9 +46,16 @@ script = ExtResource("1_runner")
 """
 
 NESTED_PLAYER = """[gd_scene format=3]
+[ext_resource type="Script" path="res://player.gd" id="1_script"]
 [node name="Player" type="Node2D"]
+script = ExtResource("1_script")
 [node name="Hat" type="Node2D" parent="."]
 position = Vector2(0, -10)
+"""
+
+NESTED_PLAYER_SCRIPT = """extends Node2D
+func probe() -> String:
+\treturn "script-ok"
 """
 
 NESTED_MAIN = """[gd_scene format=3]
@@ -74,6 +81,8 @@ func _initialize() -> void:
 \t\t"edit_second": _edit_second(sdk)
 \t\t"steps": await _steps(sdk)
 \t\t"playtest": await _playtest(sdk, args)
+\t\t"save_target": _save_target(sdk, args)
+\t\t"reload_nested": _reload_nested(sdk)
 \t\t_: sdk.succeed(self, {"value": 1})
 
 func _children(node: Node) -> Array:
@@ -135,6 +144,38 @@ func _steps(sdk) -> void:
 \t\t\tawait sdk.wait_physics_steps(self, n)
 \t\t\tticks["%s_%d" % [entry, n]] = counter.ticks
 \tsdk.succeed(self, {"ticks": ticks})
+
+func _save_target(sdk, args: PackedStringArray) -> void:
+\tvar root := Node2D.new()
+\troot.name = "Probe"
+\tvar err: int = sdk.save_scene(root, args[1])
+\troot.free()
+\tsdk.succeed(self, {"save": err})
+
+func _reload_nested(sdk) -> void:
+\tvar first: PackedScene = sdk.load_scene("res://main.tscn")
+\tvar child: PackedScene = sdk.load_scene("res://player.tscn")
+\tvar child_scene: Node = child.instantiate()
+\tvar hat: Node2D = sdk.find_node(child_scene, "Hat") as Node2D
+\that.position.x = 95.0
+\tvar save_error: int = sdk.save_scene(child_scene, "res://player.tscn")
+\tchild_scene.free()
+\tif save_error != OK:
+\t\tsdk.fail(self, "cannot save res://player.tscn: %s" % error_string(save_error))
+\t\treturn
+\tvar latest: PackedScene = sdk.load_scene("res://main.tscn")
+\tvar scene: Node = latest.instantiate()
+\tvar player: Node2D = sdk.find_node(scene, "Player") as Node2D
+\tvar latest_hat: Node2D = sdk.find_node(scene, "Player/Hat") as Node2D
+\tvar script := player.get_script() as Script
+\tvar script_path := script.resource_path if script != null else ""
+\tvar script_ok: bool = player.has_method("probe") and player.probe() == "script-ok"
+\tvar kept_first := first != null
+\tvar x: float = latest_hat.position.x
+\tscene.free()
+\tsdk.succeed(self, {
+\t\t"x": x, "script": script_path, "script_ok": script_ok, "kept_first": kept_first,
+\t})
 
 func _playtest(sdk, args: PackedStringArray) -> void:
 \tif DisplayServer.get_name() == "headless":
@@ -348,7 +389,13 @@ class SdkTests(unittest.TestCase):
         self.assertEqual(files(self.project), edited)
 
     def test_nested_instance_reload_does_not_duplicate_nodes(self):
-        self.make_project({"player.tscn": NESTED_PLAYER, "main.tscn": NESTED_MAIN})
+        self.make_project(
+            {
+                "player.gd": NESTED_PLAYER_SCRIPT,
+                "player.tscn": NESTED_PLAYER,
+                "main.tscn": NESTED_MAIN,
+            }
+        )
         created = files(self.project)
         payload = self.assert_ok(self.run_sclk(["run", str(self.project), str(EDIT)]))
         self.assertEqual(payload["position"], [137.0, 180.0])
@@ -356,16 +403,88 @@ class SdkTests(unittest.TestCase):
         self.assertEqual(set(edited), set(created))
         self.assertNotEqual(edited["main.tscn"], created["main.tscn"])
         self.assertEqual(edited["player.tscn"], created["player.tscn"])
+        self.assertEqual(edited["player.gd"], created["player.gd"])
         main_text = edited["main.tscn"].decode("utf-8")
         self.assertIn("instance=ExtResource", main_text)
         self.assertNotIn('name="Hat"', main_text)
         info = self.inspect("res://main.tscn", "Player")
         self.assertEqual(
-            [info["root"], info["position"], info["scene_file_path"], info["children"]],
-            ["Main", [137.0, 180.0], "res://player.tscn", [["Hat", "Player"]]],
+            [info["root"], info["position"], info["script"], info["scene_file_path"], info["children"]],
+            ["Main", [137.0, 180.0], "res://player.gd", "res://player.tscn", [["Hat", "Player"]]],
         )
         self.assert_clean(info)
         self.assertEqual(files(self.project), edited)
+
+    def test_nested_reload_with_parent_reference_reads_latest_child(self):
+        self.make_project(
+            {
+                "player.gd": NESTED_PLAYER_SCRIPT,
+                "player.tscn": NESTED_PLAYER,
+                "main.tscn": NESTED_MAIN,
+            }
+        )
+        payload = self.run_script("reload_nested")
+        self.assertEqual(
+            payload,
+            {
+                "ok": True,
+                "x": 95.0,
+                "script": "res://player.gd",
+                "script_ok": True,
+                "kept_first": True,
+            },
+        )
+
+    def test_edit_preserves_scene_uid_and_game_starts(self):
+        self.project.mkdir()
+        self.assert_ok(self.run_sclk(["run", str(self.project), str(CREATE)]))
+        main = self.project / "main.tscn"
+        text = main.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("[gd_scene format=3]"))
+        main.write_text(
+            text.replace(
+                "[gd_scene format=3]",
+                '[gd_scene uid="uid://bg2w7pv0mn3nq" format=3]',
+                1,
+            ),
+            encoding="utf-8",
+        )
+        settings = self.project / "project.godot"
+        settings.write_text(
+            settings.read_text(encoding="utf-8").replace(
+                'run/main_scene="res://main.tscn"',
+                'run/main_scene="uid://bg2w7pv0mn3nq"',
+            ),
+            encoding="utf-8",
+        )
+        payload = self.assert_ok(self.run_sclk(["run", str(self.project), str(EDIT)]))
+        self.assertEqual(payload["position"], [137.0, 180.0])
+        self.assertIn('uid="uid://bg2w7pv0mn3nq"', main.read_text(encoding="utf-8").splitlines()[0])
+        imported = subprocess.run(
+            [self.godot, "--headless", "--path", str(self.project), "--import"],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        self.assertIn('uid="uid://bg2w7pv0mn3nq"', main.read_text(encoding="utf-8").splitlines()[0])
+        started = subprocess.run(
+            [self.godot, "--headless", "--path", str(self.project), "--quit-after", "5"],
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(started.returncode, 0, f"stdout={started.stdout!r} stderr={started.stderr!r}")
+        self.assertIn("PLAYER_READY", started.stdout + started.stderr)
+        self.assertNotIn("ERROR:", started.stderr)
+
+    def test_save_scene_rejects_unreadable_existing_target(self):
+        self.make_project({"runner.gd": SECOND_RUNNER, "main.tscn": SECOND_SCENE})
+        for name, content in (
+            ("broken.tscn", b'[gd_scene format=3 uid="not-a-uid"]\n'),
+            ("notes.txt", b"not a scene\n"),
+        ):
+            target = self.project / name
+            target.write_bytes(content)
+            payload = self.run_script("save_target", "res://" + name)
+            self.assertNotEqual(payload["save"], 0)
+            self.assertEqual(target.read_bytes(), content)
 
     def test_physics_wait_from_idle_and_physics_entries(self):
         self.make_project({"runner.gd": SECOND_RUNNER, "main.tscn": SECOND_SCENE})
