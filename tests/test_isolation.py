@@ -136,6 +136,29 @@ sleep 2
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("timed out", json.loads(stdout)["error"])
 
+    def test_signal_or_incomplete_drain_overrides_success(self):
+        engine = self.write_standin("drain", r'''
+printf '{"ok":true}' > "$SCLK_RESULT"
+head -c 262144 /dev/zero >&2
+touch ../ready
+''')
+        ready = self.tmp / "ready"
+        for signum, code in ((signal.SIGTERM, 143), (None, 1)):
+            with self.subTest(signum=signum):
+                proc = self.popen_sclk(self.project, engine)
+                try:
+                    self.assertTrue(wait_for(ready, 3))
+                    ready.unlink()
+                    time.sleep(0.05)
+                    if signum:
+                        proc.send_signal(signum)
+                    self.assertEqual(proc.wait(timeout=3), code)
+                    stdout, _ = proc.communicate()
+                    error = json.loads(stdout)["error"]
+                    self.assertIn("interrupted" if signum else "draining", error)
+                finally:
+                    self.stop_process(proc)
+
     def test_error_after_progress_return_is_not_success(self):
         engine = self.write_standin("progress", r'''
 printf 'progress\rERROR: probe\n   at: push_error (probe:1)\n' >&2
