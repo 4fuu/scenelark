@@ -124,18 +124,81 @@ static func _existing_scene_uid(path: String) -> Dictionary:
 static func _text_scene_uid(header: String, path: String) -> Dictionary:
 	if not header.begins_with("[gd_scene") or not header.ends_with("]"):
 		return {"error": "existing file is not a text scene: " + path, "uid": ResourceUID.INVALID_ID}
-	var marker := "uid=\""
-	var start := header.find(marker)
-	if start == -1:
-		return {"error": "", "uid": ResourceUID.INVALID_ID}
-	start += marker.length()
-	var end := header.find("\"", start)
-	if end == -1 or header.find(marker, end + 1) != -1:
-		return {"error": "ambiguous scene UID in " + path, "uid": ResourceUID.INVALID_ID}
-	var uid := ResourceUID.text_to_id(header.substr(start, end - start))
-	if uid == ResourceUID.INVALID_ID:
-		return {"error": "invalid scene UID in " + path, "uid": ResourceUID.INVALID_ID}
-	return {"error": "", "uid": uid}
+	var inner := header.substr(1, header.length() - 2)
+	if inner.length() > 8 and not _is_space(inner[8]):
+		return {"error": "existing file is not a text scene: " + path, "uid": ResourceUID.INVALID_ID}
+	var index := 8
+	var uid := ResourceUID.INVALID_ID
+	var found_uid := false
+	while index < inner.length():
+		if not _is_space(inner[index]):
+			return {"error": "malformed scene header in " + path, "uid": ResourceUID.INVALID_ID}
+		while index < inner.length() and _is_space(inner[index]):
+			index += 1
+		if index >= inner.length():
+			break
+		var name_start := index
+		while index < inner.length() and not _is_space(inner[index]) and inner[index] != "=":
+			index += 1
+		var attr_name := inner.substr(name_start, index - name_start)
+		if attr_name.is_empty() or not _valid_attr_name(attr_name):
+			return {"error": "malformed scene header in " + path, "uid": ResourceUID.INVALID_ID}
+		while index < inner.length() and _is_space(inner[index]):
+			index += 1
+		if index >= inner.length() or inner[index] != "=":
+			return {"error": "malformed scene header in " + path, "uid": ResourceUID.INVALID_ID}
+		index += 1
+		while index < inner.length() and _is_space(inner[index]):
+			index += 1
+		if index >= inner.length():
+			return {"error": "malformed scene header in " + path, "uid": ResourceUID.INVALID_ID}
+		var attr_value := ""
+		var quoted := false
+		if inner[index] == "\"":
+			quoted = true
+			index += 1
+			var value_start := index
+			var escaped := false
+			while index < inner.length():
+				var character := inner[index]
+				if escaped:
+					escaped = false
+				elif character == "\\":
+					escaped = true
+				elif character == "\"":
+					break
+				index += 1
+			if index >= inner.length() or inner[index] != "\"":
+				return {"error": "malformed scene header in " + path, "uid": ResourceUID.INVALID_ID}
+			attr_value = inner.substr(value_start, index - value_start)
+			index += 1
+		else:
+			var value_start := index
+			while index < inner.length() and not _is_space(inner[index]):
+				index += 1
+			attr_value = inner.substr(value_start, index - value_start)
+		if attr_name == "uid":
+			if found_uid or not quoted:
+				return {"error": "ambiguous scene UID in " + path, "uid": ResourceUID.INVALID_ID}
+			found_uid = true
+			uid = ResourceUID.text_to_id(attr_value)
+			if uid == ResourceUID.INVALID_ID:
+				return {"error": "invalid scene UID in " + path, "uid": ResourceUID.INVALID_ID}
+	return {"error": "", "uid": uid if found_uid else ResourceUID.INVALID_ID}
+
+
+static func _is_space(character: String) -> bool:
+	return character == " " or character == "\t" or character == "\n" or character == "\r"
+
+
+static func _valid_attr_name(attr_name: String) -> bool:
+	for index in attr_name.length():
+		var code := attr_name.unicode_at(index)
+		var letter := (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+		var digit := code >= 48 and code <= 57
+		if not letter and not digit and code != 95:
+			return false
+	return true
 
 
 static func _binary_scene_uid(file: FileAccess, path: String) -> Dictionary:
