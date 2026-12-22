@@ -81,7 +81,7 @@ func _initialize() -> void:
 \t\t"edit_second": _edit_second(sdk)
 \t\t"steps": await _steps(sdk)
 \t\t"playtest": await _playtest(sdk, args)
-\t\t"save_target": _save_target(sdk, args)
+\t\t"save_targets": _save_targets(sdk, args)
 \t\t"reload_nested": _reload_nested(sdk)
 \t\t_: sdk.succeed(self, {"value": 1})
 
@@ -145,12 +145,14 @@ func _steps(sdk) -> void:
 \t\t\tticks["%s_%d" % [entry, n]] = counter.ticks
 \tsdk.succeed(self, {"ticks": ticks})
 
-func _save_target(sdk, args: PackedStringArray) -> void:
-\tvar root := Node2D.new()
-\troot.name = "Probe"
-\tvar err: int = sdk.save_scene(root, args[1])
-\troot.free()
-\tsdk.succeed(self, {"save": err})
+func _save_targets(sdk, args: PackedStringArray) -> void:
+\tvar saves := {}
+\tfor index in range(1, args.size()):
+\t\tvar root := Node2D.new()
+\t\troot.name = "Probe"
+\t\tsaves[args[index]] = sdk.save_scene(root, args[index])
+\t\troot.free()
+\tsdk.succeed(self, {"saves": saves})
 
 func _reload_nested(sdk) -> void:
 \tvar first: PackedScene = sdk.load_scene("res://main.tscn")
@@ -436,55 +438,86 @@ class SdkTests(unittest.TestCase):
         )
 
     def test_edit_preserves_scene_uid_and_game_starts(self):
-        self.project.mkdir()
-        self.assert_ok(self.run_sclk(["run", str(self.project), str(CREATE)]))
-        main = self.project / "main.tscn"
-        text = main.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("[gd_scene format=3]"))
-        main.write_text(
-            text.replace(
-                "[gd_scene format=3]",
-                '[gd_scene uid="uid://bg2w7pv0mn3nq" format=3]',
-                1,
-            ),
-            encoding="utf-8",
+        uid = "uid://bg2w7pv0mn3nq"
+        headers = (
+            ("compact", f'[gd_scene uid="{uid}" format=3]'),
+            ("spaced", f'[gd_scene format=3 uid = "{uid}"]'),
         )
-        settings = self.project / "project.godot"
-        settings.write_text(
-            settings.read_text(encoding="utf-8").replace(
-                'run/main_scene="res://main.tscn"',
-                'run/main_scene="uid://bg2w7pv0mn3nq"',
-            ),
-            encoding="utf-8",
-        )
-        payload = self.assert_ok(self.run_sclk(["run", str(self.project), str(EDIT)]))
-        self.assertEqual(payload["position"], [137.0, 180.0])
-        self.assertIn('uid="uid://bg2w7pv0mn3nq"', main.read_text(encoding="utf-8").splitlines()[0])
-        imported = subprocess.run(
-            [self.godot, "--headless", "--path", str(self.project), "--import"],
-            capture_output=True, text=True, encoding="utf-8", timeout=120,
-        )
-        self.assertEqual(imported.returncode, 0, imported.stderr)
-        self.assertIn('uid="uid://bg2w7pv0mn3nq"', main.read_text(encoding="utf-8").splitlines()[0])
-        started = subprocess.run(
-            [self.godot, "--headless", "--path", str(self.project), "--quit-after", "5"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
-        )
-        self.assertEqual(started.returncode, 0, f"stdout={started.stdout!r} stderr={started.stderr!r}")
-        self.assertIn("PLAYER_READY", started.stdout + started.stderr)
-        self.assertNotIn("ERROR:", started.stderr)
+        for label, header in headers:
+            with self.subTest(header=label):
+                project = self.tmp / label
+                project.mkdir()
+                self.assert_ok(self.run_sclk(["run", str(project), str(CREATE)]))
+                main = project / "main.tscn"
+                text = main.read_text(encoding="utf-8")
+                self.assertTrue(text.startswith("[gd_scene format=3]"))
+                main.write_text(
+                    text.replace("[gd_scene format=3]", header, 1),
+                    encoding="utf-8",
+                )
+                settings = project / "project.godot"
+                settings.write_text(
+                    settings.read_text(encoding="utf-8").replace(
+                        'run/main_scene="res://main.tscn"',
+                        f'run/main_scene="{uid}"',
+                    ),
+                    encoding="utf-8",
+                )
+                payload = self.assert_ok(self.run_sclk(["run", str(project), str(EDIT)]))
+                self.assertEqual(payload["position"], [137.0, 180.0])
+                self.assertIn(f'uid="{uid}"', main.read_text(encoding="utf-8").splitlines()[0])
+                imported = subprocess.run(
+                    [self.godot, "--headless", "--path", str(project), "--import"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=120,
+                )
+                self.assertEqual(imported.returncode, 0, imported.stderr)
+                self.assertIn(f'uid="{uid}"', main.read_text(encoding="utf-8").splitlines()[0])
+                started = subprocess.run(
+                    [self.godot, "--headless", "--path", str(project), "--quit-after", "5"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=60,
+                )
+                self.assertEqual(
+                    started.returncode, 0,
+                    f"stdout={started.stdout!r} stderr={started.stderr!r}",
+                )
+                self.assertIn("PLAYER_READY", started.stdout + started.stderr)
+                self.assertNotIn("ERROR:", started.stderr)
 
-    def test_save_scene_rejects_unreadable_existing_target(self):
+    def test_text_uid_attribute_parsing_and_rejection(self):
         self.make_project({"runner.gd": SECOND_RUNNER, "main.tscn": SECOND_SCENE})
-        for name, content in (
-            ("broken.tscn", b'[gd_scene format=3 uid="not-a-uid"]\n'),
-            ("notes.txt", b"not a scene\n"),
-        ):
-            target = self.project / name
-            target.write_bytes(content)
-            payload = self.run_script("save_target", "res://" + name)
-            self.assertNotEqual(payload["save"], 0)
-            self.assertEqual(target.read_bytes(), content)
+        uid = "uid://bg2w7pv0mn3nq"
+        cases = {
+            "spaced.tscn": (f'[gd_scene format=3 uid = "{uid}"]\n', True, uid),
+            "tabbed.tscn": (f'[gd_scene\tformat=3\tuid\t=\t"{uid}"\t]\n', True, uid),
+            "boundary.tscn": (f'[gd_scene format=3 my_uid = "{uid}"]\n', True, None),
+            "ambiguous.tscn": (f'[gd_scene format=3 uid="{uid}" uid = "{uid}"]\n', False, None),
+            "unquoted.tscn": (f"[gd_scene format=3 uid={uid}]\n", False, None),
+            "malformed.tscn": (f'[gd_scene format=3 uid = "{uid}" junk]\n', False, None),
+            "broken.tscn": ('[gd_scene format=3 uid="not-a-uid"]\n', False, None),
+            "notes.txt": ("not a scene\n", False, None),
+        }
+        original = {}
+        for name, (content, _, _) in cases.items():
+            path = self.project / name
+            path.write_text(content, encoding="utf-8")
+            original[name] = path.read_bytes()
+        payload = self.run_script(
+            "save_targets", *[f"res://{name}" for name in cases]
+        )
+        saves = payload["saves"]
+        for name, (_, should_save, expected_uid) in cases.items():
+            path = self.project / name
+            with self.subTest(name=name):
+                if not should_save:
+                    self.assertNotEqual(saves[f"res://{name}"], 0)
+                    self.assertEqual(path.read_bytes(), original[name])
+                    continue
+                self.assertEqual(saves[f"res://{name}"], 0)
+                header = path.read_text(encoding="utf-8").splitlines()[0]
+                if expected_uid:
+                    self.assertIn(f'uid="{expected_uid}"', header)
+                else:
+                    self.assertNotIn("uid://", header)
 
     def test_physics_wait_from_idle_and_physics_entries(self):
         self.make_project({"runner.gd": SECOND_RUNNER, "main.tscn": SECOND_SCENE})
