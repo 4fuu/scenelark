@@ -41,6 +41,7 @@ jobs:
           set -euo pipefail
           SCLK_INSTALL_DIR="$RUNNER_TEMP/bin" sh scripts/install.sh "$VERSION"
           python3 tests/smoke-install.py "$RUNNER_TEMP/bin/sclk" "$VERSION"
+          cmp LICENSE "$RUNNER_TEMP/bin/sclk.LICENSE"
       - name: Homebrew formula
         if: matrix.installer == 'homebrew'
         shell: bash
@@ -52,6 +53,7 @@ jobs:
           brew tap 4fuu/scenelark "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           brew install 4fuu/scenelark/sclk
           python3 tests/smoke-install.py "$(brew --prefix)/bin/sclk" "$VERSION"
+          cmp LICENSE "$(brew --prefix sclk)/libexec/LICENSE"
       - name: Install Scoop
         if: matrix.installer == 'scoop'
         shell: pwsh
@@ -82,6 +84,13 @@ jobs:
           $smokeExit = $LASTEXITCODE
           if ($smokeExit -ne 0) {
             throw "smoke-install.py exited with code $smokeExit"
+          }
+          $license = Join-Path (scoop prefix sclk) 'LICENSE'
+          if (-not (Test-Path -LiteralPath $license -PathType Leaf)) {
+            throw "Missing installed LICENSE: $license"
+          }
+          if ((Get-FileHash -LiteralPath $license -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath LICENSE -Algorithm SHA256).Hash) {
+            throw "Installed LICENSE does not match repository LICENSE"
           }
           $shim = Get-Command sclk -CommandType Application -ErrorAction Stop
           $shimsDir = [System.IO.Path]::GetFullPath((Join-Path $env:SCOOP 'shims')).TrimEnd('\')

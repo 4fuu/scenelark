@@ -33,6 +33,7 @@ base="$releases/download/v$version"
 dest=${SCLK_INSTALL_DIR:-"$HOME/.local/bin"}
 mkdir -p -- "$dest"
 [ ! -d "$dest/sclk" ] || fail "$dest/sclk is a directory"
+[ ! -d "$dest/sclk.LICENSE" ] || fail "$dest/sclk.LICENSE is a directory"
 stage=$(mktemp -d "$dest/.sclk.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -45,6 +46,12 @@ actual=$(sha256 "$stage/archive")
 [ "${actual%% *}" = "$expected" ] || fail 'checksum mismatch'
 tar -xOzf "$stage/archive" sclk > "$stage/sclk"
 chmod 755 "$stage/sclk"
+if ! tar -xOzf "$stage/archive" LICENSE > "$stage/sclk.LICENSE"; then
+    fail 'archive does not contain LICENSE'
+fi
+[ -s "$stage/sclk.LICENSE" ] || fail 'archive LICENSE is empty'
 [ "$("$stage/sclk" --version)" = "sclk $version" ] || fail 'binary version mismatch'
+mv -f -- "$stage/sclk.LICENSE" "$dest/sclk.LICENSE"
 mv -f -- "$stage/sclk" "$dest/sclk"
 printf 'Installed sclk %s to %s/sclk\n' "$version" "$dest"
+printf 'Installed license to %s/sclk.LICENSE\n' "$dest"

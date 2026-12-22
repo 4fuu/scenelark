@@ -206,4 +206,4 @@ sclk run "$work/game" "$work/create.gd"
 python3 tests/check_export.py "$work/game"
 ```
 
-CI also runs the [packaged CLI check](../tests/package.sh) outside the checkout. The archives contain only `sclk`, including the embedded SDK. Publication is a separate authorized release step described in [releasing sclk](release.md) and [installation](installation.md).
+CI also runs the [packaged CLI check](../tests/package.sh) outside the checkout. The archives contain `sclk` and `LICENSE`, including the embedded SDK. Publication is a separate authorized release step described in [releasing sclk](release.md) and [installation](installation.md).

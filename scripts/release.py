@@ -4,7 +4,9 @@ import argparse
 import hashlib
 import re
 import shutil
+import tarfile
 import tomllib
+import zipfile
 from datetime import date, datetime
 from pathlib import Path
 from string import Template
@@ -46,6 +48,14 @@ def set_version(version):
         path.write_text(text)
 
 
+def archive_members(path):
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            return {name.removeprefix("./") for name in archive.namelist()}
+    with tarfile.open(path, "r:gz") as archive:
+        return {member.name.removeprefix("./") for member in archive.getmembers()}
+
+
 def stage(version, artifacts, output):
     # Never mix leftover files from an earlier build into a release.
     output.mkdir()
@@ -60,6 +70,10 @@ def stage(version, artifacts, output):
         source = artifacts / f"sclk-{platform}" / f"sclk-{platform}.{extension}"
         archive = output / name
         shutil.copyfile(source, archive)
+        expected = {"LICENSE", "sclk.exe" if extension == "zip" else "sclk"}
+        missing = expected - archive_members(archive)
+        if missing:
+            raise SystemExit(f"{name} is missing {', '.join(sorted(missing))}")
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         sums.append(f"{digest}  {name}\n")

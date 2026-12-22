@@ -33,7 +33,12 @@ jobs:
           echo "Maximum required glibc: $max_glibc"
           test -n "$max_glibc"
           [[ "$(printf '%s\n' GLIBC_2.27 "$max_glibc" | sort -V | tail -1)" == GLIBC_2.27 ]]
-      - run: tar -czf sclk-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-gnu/release sclk
+      - name: Package Linux release
+        run: |
+          set -euo pipefail
+          mkdir package
+          cp target/x86_64-unknown-linux-gnu/release/sclk LICENSE package/
+          tar -czf sclk-linux-x86_64.tar.gz -C package sclk LICENSE
       - run: bash tests/install.sh sclk-linux-x86_64.tar.gz
       - run: bash tests/package.sh sclk-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@v4
@@ -50,7 +55,14 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
       - run: cargo build --release --locked && target/release/sclk --version
-      - run: tar -czf sclk-macos-arm64.tar.gz -C target/release sclk
+      - name: Package macOS release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir package
+          cp target/release/sclk LICENSE package/
+          tar -czf sclk-macos-arm64.tar.gz -C package sclk LICENSE
+          grep -qx LICENSE < <(tar -tzf sclk-macos-arm64.tar.gz)
       - uses: actions/upload-artifact@v4
         with:
           name: sclk-macos-arm64
@@ -66,8 +78,13 @@ jobs:
       - name: Package and smoke test Windows binary
         shell: pwsh
         run: |
-          Compress-Archive target/x86_64-pc-windows-msvc/release/sclk.exe sclk-windows-x64.zip
+          Compress-Archive -Path target/x86_64-pc-windows-msvc/release/sclk.exe, LICENSE -DestinationPath sclk-windows-x64.zip
           Expand-Archive sclk-windows-x64.zip "$env:RUNNER_TEMP/package"
+          foreach ($name in 'sclk.exe', 'LICENSE') {
+            if (-not (Test-Path "$env:RUNNER_TEMP/package/$name" -PathType Leaf)) {
+              throw "Missing $name in Windows package"
+            }
+          }
           ./tests/windows.ps1 -Binary "$env:RUNNER_TEMP/package/sclk.exe"
           python tests/smoke-install.py "$env:RUNNER_TEMP/package/sclk.exe"
       - uses: actions/upload-artifact@v4

@@ -5,6 +5,7 @@ root=$PWD
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 tar -xzf "$1" -C "$work"
+test -s "$work/LICENSE"
 cp examples/{create,edit,playtest}.gd "$work"
 cd "$work"
 export XDG_CACHE_HOME="$work/cache"
