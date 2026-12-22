@@ -1,0 +1,34 @@
+Inspect a saved scene off-tree, or a live scene after _ready via scene_changed.
+Output JSON: hierarchy {ok, scene, runtime, nodes, truncated};
+node {ok, scene, runtime, node, properties, truncated};
+search {ok, scene, runtime, search, matches, truncated}. Node fields: path, name,
+type, scene_file_path, script, groups, child_count.
+
+  sclk inspect game                       # main scene hierarchy
+  sclk inspect game --scene res://ui.tscn
+  sclk inspect game --node Player         # scene-relative path
+  sclk inspect game --node Main/Player    # root name prefix also accepted
+  sclk inspect game --node .              # '.' is the scene root
+  sclk inspect game --search Target       # find nodes anywhere in the scene
+  sclk inspect game --node Container --search Target
+  sclk inspect game --node Box --runtime  # load scene, await scene_changed
+
+Paths are resolved relative to the scene root first; if that fails, the scene
+root name is stripped when present. Absolute paths, subnames and '..' are
+rejected. If application/run/main_scene is not configured, the error lists found
+scenes and tells you to rerun with --scene. A missing node error suggests
+--search NAME.
+
+Off-tree mode (default) instantiates the scene without adding it to the tree, so
+_ready and gameplay do not run. Instantiation still runs constructors, _init and
+property getters/setters, so it is not guaranteed side-effect-free or read-only.
+Runtime mode uses change_scene_to_packed and awaits scene_changed, so _ready
+changes, current_scene and runtime children are visible.
+Run sclk import before inspecting scenes with imported assets.
+
+Properties are editor-visible values. Objects show resource paths or node paths,
+collections show type and size, and non-finite floats show as strings. Limits:
+512 nodes, 256 properties, 32 groups per node, 512 characters per text value,
+128 search matches. truncated is true when a limit was hit; hint then names the
+next step, such as adding --search NAME or --node PATH to reach nodes after 512.
+Missing scenes or nodes return ok:false, exit 1 and print diagnostics on stderr.

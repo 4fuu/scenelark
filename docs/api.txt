@@ -1,0 +1,37 @@
+sclk api queries engine metadata and project scripts without loading your game.
+Output is JSON {ok:true, source, ...}. Failures are {ok:false, error} and exit 1.
+
+Engine classes (ClassDB metadata):
+  sclk api --search camera             # class names containing camera
+  sclk api Camera3D                    # own properties, constants, methods, signals
+  sclk api Camera3D --search position  # matching members, including inherited
+  sclk api Node2D --search add_child   # inherited signature with defaults
+Output has source:"ClassDB", parent, instantiable, inherited, properties, constants,
+methods (signatures), signals and note. Without --search only the class's own
+members are listed; --search includes inherited members. It is ClassDB metadata,
+not a runtime availability check: editor/server classes such as EditorInterface
+may be listed even though a game SceneTree cannot call them. It excludes project
+scripts. Verify an API with sclk eval before relying on it at runtime.
+
+Project scripts and scenes:
+  sclk api --project game              # main scene, scenes, autoloads, script list
+  sclk api --project game --search fire
+  sclk api --project game player.gd    # or class_name, or unique basename
+  sclk api --project game player.gd --search speed
+Listing scans real files under res:// (skipping hidden entries and symlinks) and
+reports script path, class_name, base, tool plus scene paths and autoloads.
+Matching happens before output limits: --search matches script path, class_name,
+base and file text (adds matching line numbers, at most 5 per script), and scene
+paths and .tscn text. At most 256 scripts and 256 scenes are printed per result;
+truncated is true only when matched output was cut, with a hint to refine.
+Script targets are selected only from traversed project files; res:// paths,
+relative paths and symlinks cannot load files outside the project.
+Detail loads one project script and reports path, class_name, base, tool,
+properties, exported, constants, methods, signals; --search filters members.
+Project mode is not guaranteed side-effect-free: Godot loads project settings and
+autoloads, and loading a script can run static initialization or constructors.
+Snapshot first and keep other writers out. Base class engine members are
+available through sclk api <base>. Run sclk import before using global classes
+or project scripts in a game run. Parse errors in a loaded script appear on
+stderr and fail the command. For runtime script methods on a scene instance, use
+sclk eval with get_script().get_script_method_list().

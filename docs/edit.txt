@@ -1,6 +1,7 @@
 Close the editor and snapshot first: sclk snapshot game backup
-Use sclk inspect game to find node paths. Pass --scene res://other.tscn if needed.
-Use a fresh name for each new child. Example for the bundled demo (POSIX shell):
+Use sclk inspect game to find node paths (Player or Main/Player both work).
+Use sclk api --project game for project script members. Pass --scene res://other.tscn
+if needed. Use a fresh name for each new child. Example for the bundled demo:
 
 sclk eval game <<'GD'
 var scene = sdk.load_scene("res://main.tscn").instantiate(PackedScene.GEN_EDIT_STATE_MAIN)
@@ -21,5 +22,6 @@ Use GEN_EDIT_STATE_MAIN for editing to preserve inherited scripts. Set owner on
 every new node you intend to pack. For resources use ResourceSaver.save(resource,
 "res://item.tres"); for settings use ProjectSettings.set_setting(key, value)
 then ProjectSettings.save(). Check returned errors. Run sclk import game after
-adding assets. Verify saved changes with a new command. To recover, use
-sclk restore backup clean-game and inspect the new copy. No in-place undo.
+adding assets. Verify saved changes with a new command; sclk inspect --runtime
+shows _ready changes. To recover, use sclk restore backup clean-game and inspect
+the new copy. No in-place undo.

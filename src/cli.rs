@@ -26,60 +26,88 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Read the offline workflow, or a focused recipe (plain text)
+    #[command(
+        after_help = "Topics: start (default), api, inspect, capture, import, eval, run, edit, play, export, sdk\nAll guides are built into sclk; no repository or network access is needed."
+    )]
     Guide {
+        /// Topic name (default: start)
         #[arg(value_enum)]
         topic: Option<Topic>,
     },
     /// Print a complete external GDScript to stdout, e.g. sclk example create > create.gd
+    #[command(
+        after_help = "Redirect to a file outside the project:\n  sclk example create > create.gd\n  sclk example edit > edit.gd\n  sclk example playtest > playtest.gd"
+    )]
     Example {
+        /// Embedded example script to print
         #[arg(value_enum)]
         name: Example,
     },
-    /// Search installed Godot classes or inspect a class's members, without loading your game
-    #[command(
-        after_help = "sclk api --search camera\nsclk api Camera3D\nsclk api Camera3D --search position   (includes inherited members)"
-    )]
+    /// Search installed Godot classes or inspect project scripts, without loading your game
+    #[command(after_help = include_str!("../docs/api.txt"))]
     Api {
-        #[arg(required_unless_present = "search")]
+        /// ClassDB class name, or project script path/class with --project
+        #[arg(required_unless_present_any = ["search", "project"])]
         class: Option<String>,
+        /// Case-insensitive substring; ClassDB search includes inherited members
         #[arg(long)]
         search: Option<String>,
+        /// Inspect project scripts, scenes, autoloads and main scene instead of ClassDB
+        #[arg(long)]
+        project: Option<PathBuf>,
     },
     /// Import assets and global classes in place (writes caches and sidecars)
+    #[command(after_help = include_str!("../docs/import.txt"))]
     Import {
+        /// Godot project directory containing project.godot
         project: PathBuf,
+        /// Timeout in seconds (default 300, max 86400)
         #[arg(long, default_value = "300", value_parser = parse_timeout)]
         timeout: Duration,
     },
     /// Inspect a saved scene's hierarchy or one node's properties without running gameplay
+    #[command(after_help = include_str!("../docs/inspect.txt"))]
     Inspect {
+        /// Godot project directory
         project: PathBuf,
-        /// res:// path (default: project main scene)
+        /// res:// path to a scene (default: project main scene)
         #[arg(long, default_value = "")]
         scene: String,
-        /// Path relative to the root, e.g. Player/Sprite2D or .
+        /// Path from scene root; '.' means root; root name prefix is optional
         #[arg(long, default_value = "")]
         node: String,
+        /// Search nodes by name, path, type or script instead of listing all
+        #[arg(long)]
+        search: Option<String>,
+        /// Load the scene with change_scene_to_packed and inspect after scene_changed
+        #[arg(long)]
+        runtime: bool,
     },
     /// Run a scene and save a new PNG outside the project
+    #[command(after_help = include_str!("../docs/capture.txt"))]
     Capture {
+        /// Godot project directory
         project: PathBuf,
+        /// New .png file outside the project
         output: PathBuf,
-        /// res:// path (default: project main scene)
+        /// res:// path to a scene (default: project main scene)
         #[arg(long, default_value = "")]
         scene: String,
-        /// Physics steps before capture
+        /// Physics steps before capture (default: 5)
         #[arg(long, default_value_t = 5)]
         steps: u32,
     },
     /// Run a GDScript function body; return a JSON-compatible value (see sclk guide eval)
     #[command(after_help = include_str!("../docs/eval.txt"))]
     Eval {
+        /// Godot project directory
         project: PathBuf,
         /// GDScript body, or omit to read from stdin
         code: Option<String>,
+        /// Enable rendering for GPU resources
         #[arg(long)]
         render: bool,
+        /// Timeout in seconds (default 60, max 86400)
         #[arg(long, default_value = DEFAULT_TIMEOUT, value_parser = parse_timeout)]
         timeout: Duration,
     },
@@ -87,22 +115,39 @@ pub enum Command {
     #[command(subcommand)]
     Engine(Engine),
     /// Create a standard project in a new or empty directory
-    Init { project: PathBuf },
-    /// Copy project files to a new directory without caches or Git data
-    Snapshot {
+    #[command(
+        after_help = "Writes project.godot only; it does not create a main scene.\nAdd scenes and scripts, or use sclk example create for a complete game."
+    )]
+    Init {
+        /// New or empty directory for project.godot
         project: PathBuf,
+    },
+    /// Copy project files to a new directory without caches or Git data
+    #[command(
+        after_help = "Copies hidden and untracked files, omits .git and .godot, rejects links\nand special files, and never overwrites the destination."
+    )]
+    Snapshot {
+        /// Existing project directory
+        project: PathBuf,
+        /// New destination directory outside the project
         destination: PathBuf,
     },
     /// Restore a snapshot to a new project directory
     Restore {
+        /// Existing snapshot directory
         snapshot: PathBuf,
+        /// New destination directory; never overwritten
         destination: PathBuf,
     },
     /// Export a disposable copy using a Linux x86-64 preset
+    #[command(after_help = include_str!("../docs/export.txt"))]
     Export {
+        /// Godot project directory
         project: PathBuf,
+        /// Preset name in export_presets.cfg
         #[arg(long)]
         preset: String,
+        /// New output directory outside the project
         #[arg(long)]
         output: PathBuf,
     },
@@ -110,12 +155,17 @@ pub enum Command {
     #[command(after_help = include_str!("../docs/run.txt"))]
     Run(Run),
     /// Run an external SceneTree script with rendering enabled
-    #[command(after_help = include_str!("../docs/run.txt"))]
+    #[command(after_help = include_str!("../docs/play.txt"))]
     Play(Run),
 }
 
 #[derive(Debug, Clone, clap::ValueEnum)]
 pub enum Topic {
+    Start,
+    Api,
+    Inspect,
+    Capture,
+    Import,
     Eval,
     Run,
     Edit,
@@ -333,5 +383,53 @@ mod tests {
 
         let error = parse_args(&["run", "project", ""]).unwrap_err();
         assert!(error.contains("empty"), "{error}");
+    }
+
+    #[test]
+    fn parses_inspect_search_and_runtime() {
+        match parse_args(&[
+            "inspect",
+            "game",
+            "--scene",
+            "res://main.tscn",
+            "--node",
+            "Player",
+            "--search",
+            "Box",
+            "--runtime",
+        ])
+        .unwrap()
+        {
+            Command::Inspect {
+                project,
+                scene,
+                node,
+                search,
+                runtime,
+            } => {
+                assert_eq!(project, PathBuf::from("game"));
+                assert_eq!(scene, "res://main.tscn");
+                assert_eq!(node, "Player");
+                assert_eq!(search.as_deref(), Some("Box"));
+                assert!(runtime);
+            }
+            _ => panic!("expected inspect"),
+        }
+    }
+
+    #[test]
+    fn parses_api_project_without_class_or_search() {
+        match parse_args(&["api", "--project", "game"]).unwrap() {
+            Command::Api {
+                class,
+                search,
+                project,
+            } => {
+                assert!(class.is_none());
+                assert!(search.is_none());
+                assert_eq!(project, Some(PathBuf::from("game")));
+            }
+            _ => panic!("expected api"),
+        }
     }
 }

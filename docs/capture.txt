@@ -1,0 +1,20 @@
+Render a scene and save one new PNG outside the project.
+  sclk capture game frame.png
+  sclk capture game frame.png --scene res://ui.tscn --steps 10
+Output JSON: {ok, scene, output, physics_steps, width, height}; output is the
+absolute published path. If application/run/main_scene is not configured, the
+error lists found scenes and tells you to rerun with --scene. Linux needs
+xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces; macOS and Windows need
+a graphical session, and Windows output paths may use a local drive such as
+C:/out/frame.png. Capture uses change_scene_to_packed and awaits scene_changed,
+then runs --steps physics steps (default 5) and captures the root viewport after
+drawing. It is a single frame, not GUI automation; each capture restarts the
+scene. For input, waiting, assertions and a screenshot in one process use
+sclk play or sclk eval with sdk.capture_image.
+
+OUTPUT must end with .png, name a new file (no existing file or symlink), have an
+existing parent directory, contain no '.' or '..' components, and resolve outside
+the project. The CLI writes a private staging file in that parent and publishes
+with a no-replace hard link only after success, so failures leave no output.
+Parent paths that Godot would rewrite (%20, backslashes, edge spaces, newlines)
+are rejected. Errors return ok:false, exit 1 and print diagnostics on stderr.

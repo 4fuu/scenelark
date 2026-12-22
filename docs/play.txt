@@ -2,14 +2,36 @@ Start from the unedited game in sclk --help (or the restored original).
 Linux needs xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces.
 macOS and Windows need a graphical session. Use new output paths outside the game.
 
-  sclk capture original frame.png --steps 10
+  sclk capture original play_frame.png --steps 10
   sclk example playtest > playtest.gd
   sclk play original playtest.gd -- "$PWD/right" right
   sclk play original playtest.gd -- "$PWD/idle" idle
 
 Compare before.png and after.png. Right moves x=100 to 160; idle stays at 100.
-This example assumes the demo layout and POSIX paths. For other games, load
-your scene with sdk.load_scene(path).instantiate(), add it to root and wait
-for process_frame. Use sdk.press_key(KEY_RIGHT), await sdk.wait_physics_steps(self, 30),
-then sdk.release_key(KEY_RIGHT). For UI clicks use sdk.click(self, Vector2(80, 40))
-with await. Use await sdk.capture_image(self) after input. Check both state and pixels.
+This example assumes the demo layout. On Windows use local drive paths for
+output arguments, for example:
+  sclk play original playtest.gd -- C:/work/right right
+capture restarts the scene; for input, waiting, state assertions and a
+screenshot in one process use play or eval. root.add_child(scene) does not set
+current_scene; prefer change_scene_to_packed, check the returned Error, then
+await scene_changed:
+
+sclk eval game <<'GD'
+var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+if err != OK:
+    push_error(error_string(err))
+    return
+await scene_changed
+var player = current_scene.get_node("Player")
+sdk.press_key(KEY_RIGHT)
+await sdk.wait_physics_steps(self, 30)
+sdk.release_key(KEY_RIGHT)
+var methods = player.get_script().get_script_method_list().map(func(m): return String(m.name))
+return {"scene": String(current_scene.name), "methods": methods, "x": player.position.x}
+GD
+
+For other games replace the scene and node paths. Call a script method on the
+live node after scene_changed. sdk.click(self, Vector2(80, 40)) injects a mouse
+click; await it. Use await sdk.capture_image(self) after input and check both
+state and pixels. Hold and release every key you press. sclk inspect game
+--runtime reports live state without writing a script.

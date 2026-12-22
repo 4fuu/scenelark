@@ -1,4 +1,12 @@
-Start here (trusted projects only; scripts and autoloads run with your permissions):
+Scenelark runs native GDScript against a standard Godot 4.8 project. Each
+command starts a fresh process; no plugin, daemon or project dependency remains.
+Trusted projects only: scripts and autoloads run with your permissions. Writes
+are not rolled back, so snapshot before edits. Keep the Godot editor closed.
+Not a GUI controller: Scenelark runs SceneTree scripts headless or with
+--render. --editor --script leaks engine RIDs and is unsupported; diagnostics
+are never filtered.
+
+Set up:
   sclk engine status                   # set GODOT_BIN to the Godot 4.8 editor
   sclk engine install                  # optional, Linux x86-64 only
 
@@ -10,22 +18,41 @@ Try a complete game in a fresh working directory (POSIX shell):
   sclk snapshot game backup
   sclk example edit > edit.gd
   sclk run game edit.gd
-  sclk inspect game --node Player      # verify the saved position in a fresh process
+  sclk inspect game --node Player      # Player or Main/Player both work
   sclk capture game frame.png          # Linux: install xvfb, xauth and Mesa first
   sclk restore backup original         # never overwrites game
 
 Existing project? Close other writers. Take a snapshot before edits or import.
-  sclk import game                     # needed for assets, UIDs and global classes
-  sclk api --search camera             # discover classes from your installed engine
-  sclk api Node3D --search position    # search properties, methods, signals, constants
+  sclk import game                     # assets, UIDs and global classes
+  sclk api --project game              # main scene, scenes, autoloads, scripts
+  sclk api --search camera             # installed engine classes (ClassDB)
+  sclk api Node3D --search position    # engine properties, methods, signals
+  sclk api --project game player.gd    # one project script's members
+  sclk inspect game --scene res://world.tscn
+  sclk inspect game --scene res://world.tscn --search Target
+  sclk inspect game --runtime          # load scene, wait _ready, then inspect
   sclk eval game 'return InputMap.get_actions()'
-  sclk guide edit                      # save nodes, resources and settings
-  sclk guide play                      # run input and compare screenshots
-  sclk guide eval                      # arbitrary native GDScript via stdin
-  sclk guide run                       # reusable scripts and the result protocol
-  sclk guide sdk                       # exact bundled SDK source
-  sclk guide export                    # Linux builds
 
-Commands emit one JSON object on stdout, logs on stderr. Require exit 0 and ok:true.
-Help, version, guide and example print text. On failure read error and stderr;
-inspect disk before retrying. Writes are not rolled back. Each command starts fresh.
+If a project has no main scene, inspect and capture errors list found scenes and
+tell you to rerun with --scene. If a hierarchy is truncated at 512 nodes, add
+--search NAME (matches name, path, type or script) and then --node PATH.
+
+Focused guides (all built in):
+  sclk guide api       # ClassDB metadata vs project scripts
+  sclk guide inspect   # saved vs runtime, node paths, search and limits
+  sclk guide capture   # screenshots and rendering requirements
+  sclk guide import    # when to import and what it writes
+  sclk guide edit      # save nodes, resources and settings
+  sclk guide play      # input, current_scene and screenshots
+  sclk guide eval      # native GDScript body via argument or stdin
+  sclk guide run       # reusable external scripts and result protocol
+  sclk guide sdk       # exact bundled SDK source
+  sclk guide export    # Linux builds
+
+Commands emit one JSON object on stdout, logs on stderr. Require exit 0 and
+ok:true. Help, version, guide and example print text. On failure read error and
+stderr; inspect disk before retrying. Each command starts fresh. api metadata is
+ClassDB only unless --project is given; not every ClassDB class is available in
+a running game SceneTree. api --project loads project settings and autoloads and
+is not guaranteed side-effect-free; snapshot first. Windows accepts local drive
+paths such as C:/work/game for project and output arguments.

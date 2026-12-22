@@ -1,7 +1,9 @@
 extends SceneTree
 ## Run the scene normally and capture the root viewport after drawing.
+## Arguments: [scene, absolute staging PNG path, physics steps]
 
 var sdk = load(OS.get_environment("SCLK_SDK"))
+var scan = load(OS.get_environment("SCLK_SCAN"))
 
 
 func _initialize() -> void:
@@ -10,15 +12,22 @@ func _initialize() -> void:
 		sdk.fail(self, "expected scene, absolute PNG path and nonnegative physics steps")
 		return
 	if DisplayServer.get_name() == "headless":
-		sdk.fail(self, "capture requires rendering; rerun with --render")
+		sdk.fail(self, "capture requires a display and renderer; Linux needs xvfb-run, xauth and Mesa")
 		return
 	var output := args[1]
 	var steps := args[2].to_int()
 	var path := args[0]
 	if path.is_empty():
-		path = ProjectSettings.get_setting("application/run/main_scene", "")
+		path = String(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if path.is_empty():
-		sdk.fail(self, "application/run/main_scene is not configured")
+		sdk.fail(self, scan.missing_main_scene_error())
+		return
+	if not ResourceLoader.exists(path, "PackedScene"):
+		sdk.fail(
+			self,
+			"cannot load scene: %s (check the res:// path; run sclk import PROJECT after adding assets, or sclk api --project PROJECT to list scenes)"
+			% path
+		)
 		return
 	var packed: PackedScene = sdk.load_scene(path)
 	if packed == null:
@@ -26,7 +35,7 @@ func _initialize() -> void:
 		return
 	var error := change_scene_to_packed(packed)
 	if error != OK:
-		sdk.fail(self, "cannot instantiate scene: " + path + ": " + error_string(error))
+		sdk.fail(self, "cannot instantiate scene %s: %s" % [path, error_string(error)])
 		return
 	await scene_changed
 	if steps > 0:
