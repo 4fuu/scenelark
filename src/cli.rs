@@ -43,7 +43,7 @@ pub enum Command {
         #[arg(value_enum)]
         name: Example,
     },
-    /// Search installed Godot classes or inspect project scripts, without loading your game
+    /// Search installed Godot classes or inspect project scripts and scenes
     #[command(after_help = include_str!("../docs/api.txt"))]
     Api {
         /// ClassDB class name, or project script path/class with --project
@@ -65,7 +65,7 @@ pub enum Command {
         #[arg(long, default_value = "300", value_parser = parse_timeout)]
         timeout: Duration,
     },
-    /// Inspect a saved scene's hierarchy or one node's properties without running gameplay
+    /// Inspect a saved or runtime scene's hierarchy, node properties or matches
     #[command(after_help = include_str!("../docs/inspect.txt"))]
     Inspect {
         /// Godot project directory
