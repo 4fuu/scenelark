@@ -12,7 +12,7 @@
 
 <p align="center"><em>The Moonlit Clover Meadow demo created by <code>sclk example create</code>, captured with <code>sclk capture</code>.</em></p>
 
-**Start with `sclk --help`.** It prints the complete offline workflow. `sclk guide` adds focused recipes for api, inspect, capture, import, eval, run, edit, play, export and sdk, and `sclk example` prints complete external GDScript. Commands that run a project start a fresh official Godot 4.8 editor process and report one JSON object; missing-scene and truncation errors name the next step, and discovery commands work without loading your game. The game needs no plugin, SDK or running service.
+**Start with `sclk --help`.** It prints the complete offline workflow. `sclk guide` adds focused recipes for api, inspect, capture, import, eval, run, edit, play, export and sdk, and `sclk example` prints complete external GDScript. Commands that run a project start a fresh official Godot 4.8 editor process and report one JSON object; missing-scene failures and truncation hints name the next step. Discovery commands avoid starting the main scene, but project settings, autoloads and script initialization can still run, so snapshot first. The game needs no plugin, SDK or running service.
 
 **Use trusted projects and scripts only.** Scenelark has no sandbox or rollback; scripts and autoloads run with your permissions, and failed edits persist. Snapshot first and keep other writers out.
 
@@ -74,14 +74,14 @@ sclk inspect game --node Player --runtime
 sclk restore backup original
 ```
 
-`run` writes the demo and returns `"ok":true`. `api --project game` lists the main scene, scenes, autoloads and project scripts without loading the game. The first inspect shows the saved player at `(100.0, 180.0)`; after `edit.gd`, a fresh inspect shows `(137.0, 180.0)`. `--runtime` loads the scene and waits for `_ready`; `--search NAME` finds nodes in larger scenes. `restore` creates `original` without overwriting `game`. `sclk init` writes only `project.godot`, and `sclk import` imports assets, UIDs and global classes in place.
+`run` writes the demo and returns `"ok":true`. `api --project game` lists the main scene, scenes, autoloads and project scripts without starting the main scene; `--search` matches script and scene text before output limits. The first inspect shows the saved player at `(100.0, 180.0)`; after `edit.gd`, a fresh inspect shows `(137.0, 180.0)`. `--runtime` loads the scene and observes state after `_ready`; `--search NAME` finds nodes in larger scenes. `restore` creates `original` without overwriting `game`. `sclk init` writes only `project.godot`, and `sclk import` imports assets, UIDs and global classes in place.
 
 ## Playtest and capture
 
 Rendered runs on Linux need `xvfb`, `xauth`, `libgl1-mesa-dri` and `libglx-mesa0`; macOS and Windows need a graphical session. Continue in the same shell:
 
 ```sh
-sclk capture original frame.png
+sclk capture original play_frame.png
 sclk example playtest > playtest.gd
 sclk play original playtest.gd -- "$work/right" right
 sclk play original playtest.gd -- "$work/idle" idle
@@ -92,7 +92,7 @@ With right input the player moves from x=100 to x=160; idle stays at x=100. Comp
 ## Boundaries
 
 - **Linux x86-64 is the tested game workflow.** macOS and Windows builds are packaged; rendering there needs a graphical session. `engine install` and `export` are Linux x86-64 only.
-- **Saved state is not runtime state.** `inspect` defaults to off-tree saved state, where `_init`, property getters and autoloads can still run; `--runtime` loads the scene after `_ready`. `api` reports ClassDB metadata unless `--project`, and ClassDB is not a runtime availability guarantee. Use `eval` or a script to verify runtime behavior.
+- **Saved state is not runtime state.** `inspect` defaults to off-tree saved state, where constructors, `_init`, property getters, autoloads and script static initialization can still run; `--runtime` loads the scene and observes state after `_ready`. `api` reports ClassDB metadata unless `--project`, and ClassDB is not a runtime availability guarantee; `--project` does not start the main scene but still loads project settings, autoloads and script initialization, so snapshot first. Use `eval` or a script to verify runtime behavior.
 - **Writes are explicit.** Check script errors and verify in a fresh command. `snapshot` and `restore` never overwrite an existing directory, and export success does not prove the game starts.
 
 ## Documentation

@@ -1,6 +1,6 @@
 # Running Scenelark
 
-Scenelark is self-guiding for agents: `--help`, guide topics and example scripts are built into the binary, discovery commands work without loading the game, and missing-scene failures and truncation hints name the next step. Result commands print one JSON object on stdout and forward Godot logs to stderr; help, version, guide and example print text. Treat exit 0 with `"ok":true` as success. On failure, read `error` and stderr, then inspect the disk before retrying. Writes are not rolled back.
+Scenelark is self-guiding for agents: `--help`, guide topics and example scripts are built into the binary, missing-scene failures and truncation hints name the next step, and discovery avoids starting the main scene. Project settings, autoloads and script initialization can still run during discovery or inspection, so snapshot first and keep other writers out. Result commands print one JSON object on stdout and forward Godot logs to stderr; help, version, guide and example print text. Treat exit 0 with `"ok":true` as success. On failure, read `error` and stderr, then inspect the disk before retrying. Writes are not rolled back.
 
 ## Get guidance from the binary
 
@@ -28,13 +28,13 @@ No external guide or repository checkout is needed once `sclk` and Godot are ins
 sclk inspect PROJECT [--scene res://...] [--node PATH] [--search QUERY] [--runtime]
 ```
 
-By default `inspect` loads the saved scene, defaulting to `application/run/main_scene`, and instantiates it off-tree. It does not add the scene to the tree, so `_ready`, physics and gameplay do not run. Instantiation and property reads still execute constructors, `_init`, property getters and setters, and project autoloads, so off-tree mode is not guaranteed to be side-effect-free or read-only. Run `sclk import` before inspecting scenes with imported assets.
+By default `inspect` loads the saved scene, defaulting to `application/run/main_scene`, and instantiates it off-tree. It does not add the scene to the tree, so `_ready`, physics and gameplay do not run. Instantiation and property reads still execute constructors, `_init`, property getters and setters, project autoloads and script static initialization, so off-tree mode is not guaranteed to be side-effect-free or read-only. Run `sclk import` before inspecting scenes with imported assets.
 
-`--runtime` loads the scene with `change_scene_to_packed` and awaits `scene_changed`, so `_ready` changes, `current_scene` and runtime children are visible. Use it to observe live scene state without writing a script; use `sclk eval` or `play` when you also need input, simulation or assertions.
+`--runtime` loads the scene with `change_scene_to_packed` and awaits `scene_changed`, so `_ready` changes, `current_scene` and runtime children are visible after `_ready`. Use it to observe live scene state without writing a script; use `sclk eval` or `play` when you also need input, simulation or assertions.
 
 Without `--node` or `--search`, `inspect` lists the node hierarchy. `--node` reports one node and its editor-visible properties. Paths resolve relative to the scene root first; a root-name prefix is optional, so `Player` and `Main/Player` both work, and `.` is the root. Absolute paths, subnames and `..` are rejected. `--search QUERY` finds nodes by name, path, type or script instead of listing all nodes; combine it with `--node` to search within a subtree. A missing main scene error lists found scenes and tells you to rerun with `--scene`; a missing node suggests `--search`.
 
-Output is JSON for the hierarchy, one node or a search, with `scene`, `runtime` and `truncated` fields. Properties are editor-visible values; objects show resource or node paths, collections show type and size, and non-finite floats show as strings. Limits are 512 nodes, 256 properties, 32 groups per node, 512 characters per text value and 128 search matches. When a limit is hit, `truncated` is true and `hint` names the next step, such as adding `--search NAME` or `--node PATH`.
+Output is JSON for the hierarchy, one node or a search, with `scene`, `runtime` and `truncated` fields. Properties are editor-visible values; objects show resource or node paths, collections show type and size, and non-finite floats show as strings. Limits are 512 nodes, 256 properties, 32 groups per node, 512 characters per text value and 128 search matches. `truncated` is true when a limit was hit; it is a hint, not an error, and `hint` names the next step, such as adding `--search NAME` or `--node PATH`.
 
 Verify saved edits with a fresh `inspect`; `inspect --runtime` shows `_ready` changes.
 
@@ -49,7 +49,7 @@ sclk api Camera3D --search position
 sclk api Node2D --search add_child
 ```
 
-Without `--project`, `sclk api` starts the installed editor headless in an empty temporary project and queries ClassDB. A search-only query lists matching classes. A class query without `--search` lists that class's own properties, constants, methods and signals; with `--search` it includes inherited members and filters by name. Output has `source:"ClassDB"`, `parent`, `instantiable`, `inherited`, `properties`, `constants`, `methods`, `signals` and a note.
+Without `--project`, `sclk api` starts the installed editor headless in an empty temporary project and queries ClassDB without opening your project. A search-only query lists matching classes. A class query without `--search` lists that class's own properties, constants, methods and signals; with `--search` it includes inherited members and filters by name. Output has `source:"ClassDB"`, `parent`, `instantiable`, `inherited`, `properties`, `constants`, `methods`, `signals` and a note.
 
 This is ClassDB metadata, not a runtime availability check: editor or server classes such as `EditorInterface` may be listed even though a game `SceneTree` cannot call them. It excludes project scripts. Verify an API with `sclk eval` before relying on it at runtime.
 
@@ -62,7 +62,7 @@ sclk api --project game player.gd
 sclk api --project game player.gd --search speed
 ```
 
-`--project` does not load the game. It requires `project.godot` and reports the main scene, scenes, autoloads and scripts. Listing scans `.gd` files under `res://`, skipping hidden directories and symlinks, and reports `path`, `class_name`, `base` and `tool`. At most 256 scripts and 256 scenes are listed, with a `truncated` flag. `--search` matches path, class name, base and file text, adding matching line numbers (at most 5 per script). A script detail query accepts a path, `class_name` or unique basename and reports path, class name, base, tool, properties, exported values, constants, methods and signals; `--search` filters members. Base-class engine members are available through `sclk api <base>`. Parse errors in a loaded script print on stderr and fail the command. For runtime script methods on a scene instance, use `sclk eval` with `get_script().get_script_method_list()`. Run `sclk import` before using global classes or project scripts in a game run.
+`--project` does not start the main scene, but project mode is not guaranteed side-effect-free: Godot loads project settings and autoloads, and loading a script can run static initialization or constructors. Snapshot first and keep other writers out. It requires `project.godot` and reports the main scene, scenes, autoloads and scripts. Listing scans real `.gd` and scene files under `res://`, skipping hidden entries and symlinks, and reports script `path`, `class_name`, `base` and `tool` plus scene paths and autoloads. Matching happens before output limits: `--search` matches script path, class name, base and file text (adding matching line numbers, at most 5 per script), plus scene paths and `.tscn` text. At most 256 scripts and 256 scenes are printed per result; `truncated` is true only when matched output was cut, with a `hint` to refine the search. It is a hint, not an error. Script targets are selected only from traversed real project files; `res://` paths, relative paths and symlinks cannot load files outside the project. A script detail query accepts a path, `class_name` or unique basename and reports path, class name, base, tool, properties, exported values, constants, methods and signals; `--search` filters members. Base-class engine members are available through `sclk api <base>`. Parse errors in a loaded script print on stderr and fail the command. For runtime script methods on a scene instance, use `sclk eval` with `get_script().get_script_method_list()`. Run `sclk import` before using global classes or project scripts in a game run.
 
 ## Run an external script
 
@@ -129,7 +129,7 @@ sclk capture PROJECT OUTPUT.png [--scene res://...] [--steps N]
 
 `OUTPUT.png` must end with `.png` and name a new file outside the project, with no existing file or symlink, an existing parent directory and no `.` or `..` components. Parent paths that Godot would rewrite, such as `%20`, backslashes on Unix, edge spaces or newlines, are rejected. The CLI writes a private staging file in that parent and publishes with a no-replace hard link only after success, so failures leave no output. Output is `{"ok":true,"scene":...,"output":...,"physics_steps":...,"width":...,"height":...}` with the absolute published path. If `application/run/main_scene` is not configured, the error lists found scenes and tells you to rerun with `--scene`.
 
-`--scene` defaults to the main scene. Rendering is required: on Linux `sclk` uses `xvfb-run` with Mesa software OpenGL, GL Compatibility and dummy audio, so install `xvfb-run`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and keep `TMPDIR` free of spaces. macOS and Windows need a graphical session. `capture` uses a 60-second timeout.
+`--scene` defaults to the main scene. Rendering is required: on Linux `sclk` uses `xvfb-run` with Mesa software OpenGL, GL Compatibility and dummy audio, so install `xvfb-run`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and keep `TMPDIR` free of spaces. macOS and Windows need a graphical session; on Windows, output paths may use a local drive such as `C:/out/frame.png`. `capture` uses a 60-second timeout.
 
 ## Edit and save
 
@@ -159,7 +159,7 @@ Use `PackedScene.GEN_EDIT_STATE_MAIN` when editing to preserve inherited scripts
 Use the unedited game from `sclk --help` or a restored copy. Rendering prerequisites are the same as for `capture`. Output paths must be new absolute directories outside the game, under an existing parent without symlinks or `.` and `..` components. The example below uses POSIX shell expansion (`$PWD`) on Unix; on Windows pass local drive paths such as `C:/work/right` with forward slashes, not POSIX shell expansion or UNC paths.
 
 ```sh
-sclk capture original frame.png --steps 10
+sclk capture original play_frame.png --steps 10
 sclk example playtest > playtest.gd
 sclk play original playtest.gd -- "$PWD/right" right
 sclk play original playtest.gd -- "$PWD/idle" idle
