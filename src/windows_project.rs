@@ -3,7 +3,7 @@ use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows_sys::Win32::Foundation::{GetLastError, SetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
 };
@@ -56,6 +56,9 @@ pub(super) fn lock_directory(root: &Path) -> Result<Lock, String> {
     let name: Vec<u16> = format!("Global\\sclk-{volume:x}-{index:x}\0")
         .encode_utf16()
         .collect();
+    // CreateMutexW only reports ERROR_ALREADY_EXISTS for an existing object; it
+    // does not clear a stale last-error value when it creates a new one.
+    unsafe { SetLastError(0) };
     let raw = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if raw.is_null() {
         return Err(format!(

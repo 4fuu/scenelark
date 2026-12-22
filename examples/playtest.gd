@@ -298,32 +298,36 @@ func _validate_result_path(path: String) -> Dictionary:
 
 
 func _validate_new_path(path: String, project_dir: String, label: String) -> Dictionary:
-	if not path.begins_with("/"):
-		return {"error": label + " must be an absolute Linux path: " + path, "path": ""}
-	if path.contains("\\"):
+	var normalized := path
+	if OS.get_name() == "Windows":
+		normalized = normalized.replace("\\", "/")
+	if normalized.contains("\\"):
 		return {"error": label + " must not contain backslashes: " + path, "path": ""}
-	var trimmed := path
-	while trimmed.length() > 1 and trimmed.ends_with("/"):
+	var base := _local_root(normalized)
+	if base.is_empty():
+		if OS.get_name() == "Windows":
+			return {"error": label + " must use a local drive path: " + path, "path": ""}
+		return {"error": label + " must be an absolute Linux path: " + path, "path": ""}
+	var trimmed := normalized
+	while trimmed.length() > base.length() and trimmed.ends_with("/"):
 		trimmed = trimmed.left(trimmed.length() - 1)
-	if trimmed == "/":
+	if trimmed == base:
 		return {"error": label + " must not exist yet: " + path, "path": ""}
-	var parts := trimmed.split("/", false)
+	var parts := trimmed.trim_prefix(base).split("/", false)
 	for part in parts:
 		if part == "." or part == "..":
 			return {"error": label + " must not contain . or .. components: " + path, "path": ""}
 	var parent_parts := parts.slice(0, parts.size() - 1)
-	var parent_error := _check_existing_dir(parent_parts, label)
+	var parent_error := _check_existing_dir(parent_parts, label, base)
 	if not parent_error.is_empty():
 		return {"error": parent_error, "path": ""}
-	var parent_path := "/"
-	if parent_parts.size() > 0:
-		parent_path = "/" + "/".join(parent_parts)
+	var parent_path := base + "/".join(parent_parts)
 	var name := parts[parts.size() - 1]
 	var target := parent_path.path_join(name)
 	var project_error := _check_project_path(project_dir, label)
 	if not project_error.is_empty():
 		return {"error": project_error, "path": ""}
-	if target == project_dir or target.begins_with(project_dir + "/"):
+	if _path_within(target, project_dir):
 		return {"error": label + " must be outside the project: " + path, "path": ""}
 	var parent_dir := DirAccess.open(parent_path)
 	if (
@@ -335,8 +339,34 @@ func _validate_new_path(path: String, project_dir: String, label: String) -> Dic
 	return {"error": "", "path": target}
 
 
-func _check_existing_dir(parts: PackedStringArray, label: String) -> String:
-	var current := "/"
+func _local_root(path: String) -> String:
+	if OS.get_name() == "Windows":
+		if (
+			path.length() >= 3
+			and path.substr(1, 2) == ":/"
+			and path[0].to_lower() >= "a"
+			and path[0].to_lower() <= "z"
+		):
+			return path.left(3)
+		return ""
+	return "/" if path.begins_with("/") else ""
+
+
+func _path_within(path: String, directory: String) -> bool:
+	var target := path
+	var root := directory
+	if OS.get_name() == "Windows":
+		target = target.to_lower()
+		root = root.to_lower()
+	if target == root:
+		return true
+	if not root.ends_with("/"):
+		root += "/"
+	return target.begins_with(root)
+
+
+func _check_existing_dir(parts: PackedStringArray, label: String, base: String) -> String:
+	var current := base
 	for part in parts:
 		var parent := DirAccess.open(current)
 		if parent == null:
@@ -350,18 +380,22 @@ func _check_existing_dir(parts: PackedStringArray, label: String) -> String:
 
 
 func _check_project_path(project_dir: String, label: String) -> String:
-	if not project_dir.begins_with("/") or project_dir.contains("\\"):
+	var base := _local_root(project_dir)
+	if base.is_empty() or project_dir.contains("\\"):
 		return label + " cannot be validated against ambiguous project path: " + project_dir
-	var parts := project_dir.split("/", false)
+	var parts := project_dir.trim_prefix(base).split("/", false)
 	for part in parts:
 		if part == "." or part == "..":
 			return label + " cannot be validated against ambiguous project path: " + project_dir
-	return _check_existing_dir(parts, label)
+	return _check_existing_dir(parts, label, base)
 
 
 func _normalized_project_dir() -> String:
-	var project_dir := ProjectSettings.globalize_path("res://").simplify_path()
-	while project_dir.length() > 1 and project_dir.ends_with("/"):
+	var project_dir := ProjectSettings.globalize_path("res://").replace("\\", "/").simplify_path()
+	var root := _local_root(project_dir)
+	if root.is_empty():
+		return project_dir
+	while project_dir.length() > root.length() and project_dir.ends_with("/"):
 		project_dir = project_dir.left(project_dir.length() - 1)
 	return project_dir
 

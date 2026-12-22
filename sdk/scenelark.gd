@@ -293,7 +293,7 @@ static func _resolve_result_path(path: String) -> Dictionary:
 	var project_error := _check_project_path(project_dir, "SCLK_RESULT")
 	if not project_error.is_empty():
 		return {"error": project_error, "path": ""}
-	if target == project_dir or target.begins_with(project_dir + "/"):
+	if _path_within(target, project_dir):
 		return {"error": "SCLK_RESULT must be outside the project directory: " + path, "path": ""}
 	var parent_dir := DirAccess.open(parent_path)
 	if (
@@ -329,9 +329,25 @@ static func _check_project_path(project_dir: String, label: String) -> String:
 	return _check_existing_dir(parts, label, base)
 
 
+static func _path_within(path: String, directory: String) -> bool:
+	var target := path
+	var root := directory
+	if OS.get_name() == "Windows":
+		target = target.to_lower()
+		root = root.to_lower()
+	if target == root:
+		return true
+	if not root.ends_with("/"):
+		root += "/"
+	return target.begins_with(root)
+
+
 static func _normalized_project_dir() -> String:
-	var project_dir := ProjectSettings.globalize_path("res://").simplify_path()
-	while project_dir.length() > 1 and project_dir.ends_with("/"):
+	var project_dir := ProjectSettings.globalize_path("res://").replace("\\", "/").simplify_path()
+	var root := _local_root(project_dir)
+	if root.is_empty():
+		return project_dir
+	while project_dir.length() > root.length() and project_dir.ends_with("/"):
 		project_dir = project_dir.left(project_dir.length() - 1)
 	return project_dir
 
