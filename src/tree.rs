@@ -1,12 +1,39 @@
 use std::fs;
 use std::io::{self, Error, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
+use crate::supervisor::Failure;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use tempfile::TempDir;
 
-pub fn copy_project(source: &Path, destination: &Path) -> io::Result<()> {
+pub struct Cancellation(Arc<AtomicUsize>);
+
+impl Cancellation {
+    pub fn listen() -> io::Result<Self> {
+        let flag = Arc::new(AtomicUsize::new(0));
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            signal_hook::flag::register_usize(signal, flag.clone(), signal as usize)?;
+        }
+        Ok(Self(flag))
+    }
+
+    pub fn check(&self) -> Result<(), Failure> {
+        match self.0.load(Ordering::Relaxed) {
+            0 => Ok(()),
+            signal => Err(Failure::Interrupted(signal as i32)),
+        }
+    }
+}
+
+pub fn copy_project(
+    source: &Path,
+    destination: &Path,
+    cancel: &Cancellation,
+) -> Result<(), Failure> {
     for entry in fs::read_dir(source)? {
+        cancel.check()?;
         let entry = entry?;
         let name = entry.file_name();
         if name == ".git" || name == ".godot" {
@@ -16,7 +43,7 @@ pub fn copy_project(source: &Path, destination: &Path) -> io::Result<()> {
         let target = destination.join(name);
         if kind.is_dir() {
             fs::create_dir(&target)?;
-            copy_project(&entry.path(), &target)?;
+            copy_project(&entry.path(), &target, cancel)?;
         } else if kind.is_file() {
             fs::copy(entry.path(), target)?;
         } else {
@@ -26,10 +53,11 @@ pub fn copy_project(source: &Path, destination: &Path) -> io::Result<()> {
                     "cannot copy link or special file: {}",
                     entry.path().display()
                 ),
-            ));
+            )
+            .into());
         }
     }
-    Ok(())
+    cancel.check()
 }
 
 pub struct Output {

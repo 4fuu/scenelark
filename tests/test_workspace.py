@@ -19,9 +19,9 @@ class WorkspaceTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.game = self.root / "my game"
 
-    def cli(self, *args, ok=True):
+    def cli(self, *args, ok=True, env=None):
         result = subprocess.run(
-            [SCLK, *args], cwd=self.root, text=True, capture_output=True, timeout=150
+            [SCLK, *args], cwd=self.root, text=True, capture_output=True, timeout=150, env=env
         )
         self.assertEqual(result.returncode == 0, ok, result.stderr + result.stdout)
         data = json.loads(result.stdout)
@@ -72,9 +72,11 @@ class WorkspaceTests(unittest.TestCase):
 
         before = source()
         output = self.root / "release %20 build"
-        self.cli("export", self.game, "--preset", "Missing", "--output", output, ok=False)
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.game / ".config"), XDG_CACHE_HOME=str(self.game / ".cache"))
+        self.cli("export", self.game, "--preset", "Missing", "--output", output, ok=False, env=env)
         self.assertFalse(output.exists())
-        data = self.cli("export", self.game, "--preset", "Linux", "--output", output)
+        self.assertEqual(source(), before)
+        data = self.cli("export", self.game, "--preset", "Linux", "--output", output, env=env)
         self.assertEqual(source(), before)
         exe, pck = Path(data["executable"]), Path(data["pck"])
         self.assertEqual((exe.parent, pck.parent), (output, output))

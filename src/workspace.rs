@@ -1,7 +1,7 @@
 use crate::engine;
 use crate::project::Project;
 use crate::supervisor::{self, Failure};
-use crate::tree::{copy_project, Output};
+use crate::tree::{copy_project, Cancellation, Output};
 use serde_json::json;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -55,8 +55,9 @@ fn open_game(path: &Path) -> Result<Project, Failure> {
 
 pub fn duplicate(source: &Path, destination: &Path) -> Result<String, Failure> {
     let game = open_game(source)?;
+    let cancel = Cancellation::listen()?;
     let output = Output::new(&game.root, destination)?;
-    copy_project(&game.root, output.path())?;
+    copy_project(&game.root, output.path(), &cancel)?;
     let path = output.publish()?;
     Ok(json!({"ok": true, "output": path}).to_string())
 }
@@ -73,14 +74,35 @@ pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<S
     if !game.root.join("export_presets.cfg").is_file() {
         return Err(Failure::Error("missing export_presets.cfg".into()));
     }
+    let cancel = Cancellation::listen()?;
     let output = Output::new(&game.root, destination)?;
     let scratch = game.scratch()?;
     let copy = scratch.path().join("project");
     let build = scratch.path().join("build");
     fs::create_dir(&copy)?;
     fs::create_dir(&build)?;
-    copy_project(&game.root, &copy)?;
+    copy_project(&game.root, &copy, &cancel)?;
     let mut cmd = engine::command(false)?;
+    let data = scratch.path().join("data");
+    let templates = Path::new("godot/export_templates/4.8.stable/linux_release.x86_64");
+    let user_data = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
+    if let Some(template) = user_data
+        .map(|dir| dir.join(templates))
+        .filter(|p| p.is_file())
+    {
+        let target = data.join(templates);
+        fs::create_dir_all(target.parent().unwrap())?;
+        std::os::unix::fs::symlink(template.canonicalize()?, target)?;
+    }
+    cmd.env("XDG_DATA_HOME", data)
+        .env("XDG_CONFIG_HOME", scratch.path().join("config"))
+        .env("XDG_CACHE_HOME", scratch.path().join("cache"))
+        .env("HOME", scratch.path())
+        .env("TMPDIR", scratch.path());
+    cancel.check()?;
     cmd.current_dir(copy).args([
         "--path",
         ".",
@@ -101,7 +123,7 @@ pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<S
     if &magic != b"GDPC" {
         return Err(Failure::Error("invalid game.pck header".into()));
     }
-    copy_project(&build, output.path())?;
+    copy_project(&build, output.path(), &cancel)?;
     let path = output.publish()?;
     Ok(
         json!({"ok": true, "executable": path.join("game.x86_64"), "pck": path.join("game.pck")})
