@@ -103,12 +103,12 @@ sclk eval PROJECT [CODE] [--render] [--timeout SECONDS]
 
 Start the first line of the body at column 1. The body is reindented one level (leading tabs become four spaces), but lines inside triple-quoted strings are kept verbatim, so multiline text is not rewritten; escaped newlines such as `\n` are also safe. Generated `task.gd` starts your body at line 3: subtract 2 from `task.gd` line numbers in diagnostics. `await` works.
 
-To run a scene, call `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`.
+To run a scene, use Godot's default cached loader, `load("res://main.tscn")` or `ResourceLoader.load(path, "PackedScene")`, call `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Keep `sdk.load_scene` for editing: it deep-refreshes resources and can replace objects preloaded by autoloads. Adding a scene with `root.add_child(scene)` does not set `current_scene`.
 
 ```sh
 sclk eval game 'return ProjectSettings.get_setting("application/run/main_scene")'
 sclk eval game <<'GD'
-var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+var err = change_scene_to_packed(load("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))
     return
@@ -152,7 +152,7 @@ GD
 sclk inspect game --node Score
 ```
 
-Use `PackedScene.GEN_EDIT_STATE_MAIN` when editing to preserve inherited scripts; an ordinary runtime instance can pin inherited scripts when saved. Set `owner` on every new node you intend to pack. `sdk.save_scene` preserves existing scene UIDs and rejects compressed binary scenes on overwrite. Check the returned error. For resources, use `ResourceSaver.save(resource, "res://item.tres")`; for settings, use `ProjectSettings.set_setting(key, value)` and then `ProjectSettings.save()`. Run `sclk import game` after adding assets. Verify saved changes in a fresh command; `sclk inspect --runtime` shows `_ready` changes. To recover, run `sclk restore backup clean-game` and inspect the new copy. There is no in-place undo.
+Use `PackedScene.GEN_EDIT_STATE_MAIN` when editing to preserve inherited scripts; an ordinary runtime instance can pin inherited scripts when saved. Set `owner` on every new node you intend to pack. `sdk.load_scene` deep-refreshes the scene for editing and saving; use Godot's native `load` cache in runtime eval and playtest scripts. `sdk.save_scene` preserves existing scene UIDs and rejects compressed binary scenes on overwrite. Check the returned error. For resources, use `ResourceSaver.save(resource, "res://item.tres")`; for settings, use `ProjectSettings.set_setting(key, value)` and then `ProjectSettings.save()`. Run `sclk import game` after adding assets. Verify saved changes in a fresh command; `sclk inspect --runtime` shows `_ready` changes. To recover, run `sclk restore backup clean-game` and inspect the new copy. There is no in-place undo.
 
 ## Playtest with input
 
@@ -167,11 +167,11 @@ sclk play original playtest.gd -- "$PWD/idle" idle
 
 Compare `before.png` and `after.png`. With right input the player moves from x=100 to x=160; idle stays at x=100. The bundled example assumes the demo layout. `capture` restarts the scene; for input, waiting, state assertions and a screenshot in one process use `play` or `eval`.
 
-For another game, load its scene with `sdk.load_scene(path)`, pass the `PackedScene` to `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`. After `scene_changed`, call methods on the live node and use `sdk.press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `sdk.release_key(KEY_RIGHT)`. For UI clicks, `await sdk.click(self, Vector2(80, 40))`. Use `await sdk.capture_image(self)` after input and check both state and pixels. Hold and release every key you press. `sclk inspect game --runtime` reports live state without writing a script.
+For another game, load its scene with Godot's default cached loader, `load(path)` or `ResourceLoader.load(path, "PackedScene")` (not `sdk.load_scene`, which deep-refreshes and is for editing), pass the `PackedScene` to `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`. After `scene_changed`, call methods on the live node and use `sdk.press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `sdk.release_key(KEY_RIGHT)`. For UI clicks, `await sdk.click(self, Vector2(80, 40))`. Use `await sdk.capture_image(self)` after input and check both state and pixels. Hold and release every key you press. `sclk inspect game --runtime` reports live state without writing a script.
 
 ```sh
 sclk eval game <<'GD'
-var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+var err = change_scene_to_packed(load("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))
     return
