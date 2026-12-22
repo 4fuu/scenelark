@@ -17,19 +17,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def resolve_sclk():
-    override = os.environ.get("SCLK_BIN")
-    if override:
-        path = Path(override)
-        if not path.is_absolute():
-            raise AssertionError("SCLK_BIN must be an absolute path")
-        return path
-    return REPO_ROOT / "target" / "debug" / "sclk"
-
-
-SCLK = resolve_sclk()
+SCLK = Path(os.environ.get("SCLK_BIN") or REPO_ROOT / "target" / "debug" / "sclk")
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
