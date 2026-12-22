@@ -625,10 +625,27 @@ fn standard_template_path_from(
     Some(user_data.join(TEMPLATE_RELATIVE))
 }
 
+#[cfg(windows)]
+fn canonicalize_path(path: &Path) -> io::Result<PathBuf> {
+    let path = dunce::canonicalize(path)?;
+    if path.as_os_str().as_encoded_bytes().starts_with(br"\\?\") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "managed Godot cache path must be a non-verbatim Windows path",
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(not(windows))]
+fn canonicalize_path(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
 fn ensure_write_location(target: &Path, project: Option<&Path>) -> Result<PathBuf, String> {
     let resolved = resolve_write_path(target)?;
     if let Some(project) = project {
-        let project = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+        let project = canonicalize_path(project).unwrap_or_else(|_| project.to_path_buf());
         if resolved.starts_with(&project) {
             return Err(format!(
                 "refusing to write {} because it is inside project {}",
@@ -641,54 +658,68 @@ fn ensure_write_location(target: &Path, project: Option<&Path>) -> Result<PathBu
 }
 
 fn resolve_write_path(path: &Path) -> Result<PathBuf, String> {
-    let mut remaining: Vec<Component> = path.components().collect();
+    let mut current = PathBuf::new();
     let mut suffix: Vec<OsString> = Vec::new();
-    loop {
-        let existing = components_to_path(&remaining);
-        match fs::symlink_metadata(&existing) {
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let Some(component) = remaining.pop() else {
+    let mut missing = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                if missing {
                     return Err(format!(
-                        "cannot resolve {}: no existing parent directory",
+                        "cannot safely resolve {}: missing path contains an absolute component",
                         path.display()
                     ));
-                };
-                suffix.push(component.as_os_str().to_os_string());
+                }
+                current.push(component.as_os_str());
             }
-            Err(error) => {
-                return Err(format!(
-                    "cannot inspect {} while resolving {}: {error}",
-                    existing.display(),
-                    path.display()
-                ))
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if missing {
+                    return Err(format!(
+                        "cannot safely resolve {}: missing path contains '..'",
+                        path.display()
+                    ));
+                }
+                current.pop();
+            }
+            Component::Normal(part) => {
+                if missing {
+                    suffix.push(part.to_os_string());
+                    continue;
+                }
+                let candidate = current.join(part);
+                match fs::symlink_metadata(&candidate) {
+                    Ok(_) => {
+                        current = canonicalize_path(&candidate).map_err(|error| {
+                            format!("cannot resolve {}: {error}", candidate.display())
+                        })?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        missing = true;
+                        suffix.push(part.to_os_string());
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "cannot inspect {} while resolving {}: {error}",
+                            candidate.display(),
+                            path.display()
+                        ))
+                    }
+                }
             }
         }
     }
-    let existing = components_to_path(&remaining);
-    let mut resolved = fs::canonicalize(&existing)
-        .map_err(|error| format!("cannot resolve {}: {error}", existing.display()))?;
-    for part in suffix.iter().rev() {
-        if part == OsStr::new(".") {
-            continue;
-        }
-        if part == OsStr::new("..") {
-            return Err(format!(
-                "cannot safely resolve {}: missing path contains '..'",
-                path.display()
-            ));
-        }
+    let base = if current.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        current.as_path()
+    };
+    let mut resolved = canonicalize_path(base)
+        .map_err(|error| format!("cannot resolve {}: {error}", base.display()))?;
+    for part in suffix {
         resolved.push(part);
     }
     Ok(resolved)
-}
-
-fn components_to_path(components: &[Component]) -> PathBuf {
-    let mut path = PathBuf::new();
-    for component in components {
-        path.push(component.as_os_str());
-    }
-    path
 }
 
 fn inspect(path: &Path, expected_sha256: &str) -> Result<InstallState, String> {
@@ -1445,7 +1476,15 @@ mod tests {
         fs::create_dir(&outside).unwrap();
 
         assert!(ensure_write_location(&project.join("cache/file"), Some(&project)).is_err());
-        assert!(ensure_write_location(&outside.join("cache/file"), Some(&project)).is_ok());
+        let resolved = ensure_write_location(&outside.join("cache/file"), Some(&project)).unwrap();
+        #[cfg(windows)]
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "resolved Windows path must not be verbatim: {}",
+            resolved.display()
+        );
+        #[cfg(not(windows))]
+        assert_eq!(resolved, outside.canonicalize().unwrap().join("cache/file"));
         assert!(ensure_write_location(
             &project.join("..").join("outside").join("cache/file"),
             Some(&project)
@@ -1461,6 +1500,9 @@ mod tests {
             Some(&project)
         )
         .is_err());
+        assert!(!project.join("missing").exists());
+        assert!(!project.join("cache").exists());
+        assert!(!outside.join("cache").exists());
 
         #[cfg(unix)]
         {
