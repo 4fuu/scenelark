@@ -1,13 +1,13 @@
 # Running Scenelark
 
-Result commands print one JSON object on stdout and forward Godot logs to stderr; help, version, guide and example print text. Treat exit 0 with `"ok":true` as success. On failure, read `error` and stderr, then inspect the disk before retrying. Writes are not rolled back.
+Scenelark is self-guiding for agents: `--help`, guide topics and example scripts are built into the binary, discovery commands work without loading the game, and missing-scene failures and truncation hints name the next step. Result commands print one JSON object on stdout and forward Godot logs to stderr; help, version, guide and example print text. Treat exit 0 with `"ok":true` as success. On failure, read `error` and stderr, then inspect the disk before retrying. Writes are not rolled back.
 
 ## Get guidance from the binary
 
 No external guide or repository checkout is needed once `sclk` and Godot are installed:
 
-- `sclk --help` prints the offline start guide, including a full demo workflow, the command list and the output contract. Every subcommand also has `--help` with its flags and usage.
-- `sclk guide` prints the same start guide. `sclk guide eval`, `run`, `edit`, `play`, `export` and `sdk` print focused recipes; `sdk` prints the exact bundled SDK source.
+- `sclk --help` prints the offline start guide, including a full demo workflow, the command list and the output contract. Every subcommand has `--help` with its flags and usage; several embed the matching focused guide.
+- `sclk guide` prints the start guide. Topics are `start`, `api`, `inspect`, `capture`, `import`, `eval`, `run`, `edit`, `play`, `export` and `sdk`; `sdk` prints the exact bundled SDK source.
 - `sclk example create`, `edit` and `playtest` print complete external GDScript files to stdout.
 
 ## Choose the editor
@@ -16,31 +16,53 @@ No external guide or repository checkout is needed once `sclk` and Godot are ins
 
 `sclk engine install` explicitly installs the Linux x86-64 editor under `$XDG_CACHE_HOME/scenelark/4.8-stable` (default `~/.cache/scenelark/4.8-stable`). It requires `curl` and `unzip`, verifies both the archive and the executable against pinned SHA-256 digests, and publishes atomically. A valid install works offline. If the cached binary is damaged, move it aside before reinstalling. Export templates are separate. macOS and Windows need a separately installed official Godot 4.8 stable editor. The real-engine game workflow targets Linux x86-64.
 
-## Create, import and inspect
+## Create and import
 
-`sclk init PROJECT` creates a minimal standard project in a new or empty directory and refuses existing content.
+`sclk init PROJECT` writes only `project.godot` in a new or empty directory and refuses existing content. It does not create a main scene; use `sclk example create` for a complete game.
 
-`sclk import PROJECT [--timeout SECONDS]` requires `project.godot` and runs Godot's import pass in place. It writes caches and sidecars, so snapshot first and keep other writers out. The timeout defaults to 300 seconds. `run`, `play`, `eval`, `inspect` and `capture` never import for you; run `sclk import` first when a project needs assets, UIDs or global classes.
+`sclk import PROJECT [--timeout SECONDS]` requires `project.godot` and runs the selected Godot editor with `--headless --path . --import`. It writes `.godot` caches and `.uid` sidecars inside the project, so close the editor and take a snapshot first. Run it after adding assets or scripts with `class_name`, before `play`, `eval`, `inspect` or `capture` need them. Output is `{"ok":true,"project":...}` with the canonical project path. The timeout defaults to 300 seconds and accepts up to 86,400. Import does not edit scripts or scenes, but a failed import can leave partial cache files. Other commands never import for you.
+
+## Inspect saved and runtime scenes
 
 ```text
-sclk inspect PROJECT [--scene res://...] [--node PATH]
+sclk inspect PROJECT [--scene res://...] [--node PATH] [--search QUERY] [--runtime]
 ```
 
-`inspect` loads the saved scene, defaulting to `application/run/main_scene`, and instantiates it off-tree. It does not add the scene to the tree, so `_ready`, physics and gameplay do not run. `_init`, property getters and project autoloads can still execute while the scene is instantiated or properties are read, so `inspect` is not guaranteed to be side-effect free. Without `--node` it lists the node hierarchy. With `--node` it reports one node and its editor-visible properties. Use a path relative to the scene root, such as `Player`, `Player/Sprite2D`, or `.` for the root. Output is capped at 512 nodes, 32 groups per node, 256 properties and 512 characters per text value; the `truncated` field reports when a cap applied.
+By default `inspect` loads the saved scene, defaulting to `application/run/main_scene`, and instantiates it off-tree. It does not add the scene to the tree, so `_ready`, physics and gameplay do not run. Instantiation and property reads still execute constructors, `_init`, property getters and setters, and project autoloads, so off-tree mode is not guaranteed to be side-effect-free or read-only. Run `sclk import` before inspecting scenes with imported assets.
 
-`inspect` describes the saved scene. To observe state after `_ready` or simulation, use `sclk eval` or a `run` or `play` script. Verify saved edits with a fresh `inspect`.
+`--runtime` loads the scene with `change_scene_to_packed` and awaits `scene_changed`, so `_ready` changes, `current_scene` and runtime children are visible. Use it to observe live scene state without writing a script; use `sclk eval` or `play` when you also need input, simulation or assertions.
 
-## Discover engine API
+Without `--node` or `--search`, `inspect` lists the node hierarchy. `--node` reports one node and its editor-visible properties. Paths resolve relative to the scene root first; a root-name prefix is optional, so `Player` and `Main/Player` both work, and `.` is the root. Absolute paths, subnames and `..` are rejected. `--search QUERY` finds nodes by name, path, type or script instead of listing all nodes; combine it with `--node` to search within a subtree. A missing main scene error lists found scenes and tells you to rerun with `--scene`; a missing node suggests `--search`.
+
+Output is JSON for the hierarchy, one node or a search, with `scene`, `runtime` and `truncated` fields. Properties are editor-visible values; objects show resource or node paths, collections show type and size, and non-finite floats show as strings. Limits are 512 nodes, 256 properties, 32 groups per node, 512 characters per text value and 128 search matches. When a limit is hit, `truncated` is true and `hint` names the next step, such as adding `--search NAME` or `--node PATH`.
+
+Verify saved edits with a fresh `inspect`; `inspect --runtime` shows `_ready` changes.
+
+## Discover engine API and project scripts
+
+Engine metadata:
 
 ```text
 sclk api --search camera
 sclk api Camera3D
 sclk api Camera3D --search position
+sclk api Node2D --search add_child
 ```
 
-`sclk api` starts the installed editor headless in an empty temporary project and queries engine class metadata. It never loads your game. A search-only query lists matching classes. A class query without `--search` lists that class's own members; with `--search` it includes inherited members and filters by name.
+Without `--project`, `sclk api` starts the installed editor headless in an empty temporary project and queries ClassDB. A search-only query lists matching classes. A class query without `--search` lists that class's own properties, constants, methods and signals; with `--search` it includes inherited members and filters by name. Output has `source:"ClassDB"`, `parent`, `instantiable`, `inherited`, `properties`, `constants`, `methods`, `signals` and a note.
 
-This is engine metadata, not a guarantee that every listed member is callable from an ordinary game `SceneTree`, and it does not include project scripts, autoloads or global classes. For example, `EditorInterface` appears in the class list but its editor-only methods are not available in a game scene. Use `inspect` for project nodes and `eval` or a `run` or `play` script to test what actually works at runtime.
+This is ClassDB metadata, not a runtime availability check: editor or server classes such as `EditorInterface` may be listed even though a game `SceneTree` cannot call them. It excludes project scripts. Verify an API with `sclk eval` before relying on it at runtime.
+
+Project discovery:
+
+```text
+sclk api --project game
+sclk api --project game --search fire
+sclk api --project game player.gd
+sclk api --project game player.gd --search speed
+```
+
+`--project` does not load the game. It requires `project.godot` and reports the main scene, scenes, autoloads and scripts. Listing scans `.gd` files under `res://`, skipping hidden directories and symlinks, and reports `path`, `class_name`, `base` and `tool`. At most 256 scripts and 256 scenes are listed, with a `truncated` flag. `--search` matches path, class name, base and file text, adding matching line numbers (at most 5 per script). A script detail query accepts a path, `class_name` or unique basename and reports path, class name, base, tool, properties, exported values, constants, methods and signals; `--search` filters members. Base-class engine members are available through `sclk api <base>`. Parse errors in a loaded script print on stderr and fail the command. For runtime script methods on a scene instance, use `sclk eval` with `get_script().get_script_method_list()`. Run `sclk import` before using global classes or project scripts in a game run.
 
 ## Run an external script
 
@@ -51,7 +73,7 @@ sclk play PROJECT EXTERNAL.gd [--timeout SECONDS] [-- args...]
 
 `PROJECT` must be an existing empty directory or one containing `project.godot`; `res://` resolves there. Keep the entry script outside the project, including its resolved symlink target. Paths that Godot would reinterpret, such as leading or trailing whitespace, newlines, `%20` or non-UTF-8 bytes, are rejected, as are backslashes on Unix. `run` launches headless by default. `run --render` and `play` enable rendering. The timeout defaults to 60 seconds and accepts positive values up to 86,400. Arguments after `--` are forwarded without shell evaluation and read with `OS.get_cmdline_user_args()`; Godot's own whitespace and `%20` transformations still apply.
 
-A nonblocking directory lock excludes competing Scenelark commands on the same project, including aliases. Unrelated projects run in parallel. The lock does not coordinate with the Godot editor or other filesystem writers. Background jobs are unsupported.
+A nonblocking directory lock excludes competing Scenelark commands on the same project, including aliases. Unrelated projects run in parallel. The lock does not coordinate with the Godot editor or other filesystem writers. Background jobs are unsupported. Scenelark is not a GUI controller: it runs `SceneTree` scripts headless or with `--render`; `--editor --script` is unsupported.
 
 The script runs as an `extends SceneTree` entry point, not an `EditorPlugin`. Finish exactly once. With the SDK, call `sdk.succeed` or `sdk.fail`. Without it, write one UTF-8 JSON object directly to `SCLK_RESULT`, close the file and call `quit(0)`: `{"ok":true}` for success, or `{"ok":false,"error":"reason"}` for failure. The CLI forwards the trimmed original result plus a newline, preserving number formatting and key order. Missing or invalid results, nonzero exits, detected engine errors and timeouts fail the command. Keep diagnostics enabled; log scanning can miss suppressed errors or long messages without a backtrace.
 
@@ -67,7 +89,7 @@ func _initialize():
     sdk.succeed(self, {"exists": ResourceLoader.exists(args[0])})
 ```
 
-Save this outside the game as `probe.gd` and run `sclk run game probe.gd -- res://main.tscn`.
+Save this outside the game as `probe.gd` and run `sclk run game probe.gd -- res://main.tscn`. `sclk guide run` contains the same probe between copy markers.
 
 The optional [SDK](../sdk/scenelark.gd) lives in a private temporary directory for the invocation and is passed in `SCLK_SDK`. Load it at runtime; do not add it to `res://` or attach it to saved nodes. It provides scene loading and saving, node lookup, key and mouse input, physics waits, capture and explicit result reporting. Scripts must release keys they hold. Use `sclk guide sdk` for the exact source.
 
@@ -77,25 +99,25 @@ The optional [SDK](../sdk/scenelark.gd) lives in a private temporary directory f
 sclk eval PROJECT [CODE] [--render] [--timeout SECONDS]
 ```
 
-`eval` runs a GDScript function body, passed as an argument or read from stdin. `self` is a fresh `SceneTree` and `sdk` is preloaded. Use `return`, not `quit` or `sdk.succeed`. The JSON result is `{"ok":true,"value":...}`. Convert vectors to arrays and objects to fields. A returned `false` is a value, not a failed check. For a failed assertion, call `push_error("reason")` and return; the detected engine error fails the command. Start the first line of the body at column 1. `await` works. There is no sandbox or rollback. The timeout defaults to 60 seconds; use `--render` for GPU resources.
+`eval` runs a GDScript function body, passed as an argument or read from stdin. `self` is a fresh `SceneTree` and `sdk` is preloaded. Use `return`, not `quit` or `sdk.succeed`. The JSON result is `{"ok":true,"value":...}`. Convert vectors to arrays and objects to fields; other types stringify. A returned `false` is a value, not a failed check. For a failed assertion, call `push_error("reason")` and return; runtime and parse errors fail the command with diagnostics on stderr. There is no sandbox or rollback. The timeout defaults to 60 seconds and accepts up to 86,400; use `--render` for GPU resources.
+
+Start the first line of the body at column 1. The body is reindented one level (leading tabs become four spaces), but lines inside triple-quoted strings are kept verbatim, so multiline text is not rewritten; escaped newlines such as `\n` are also safe. Generated `task.gd` starts your body at line 3: subtract 2 from `task.gd` line numbers in diagnostics. `await` works.
 
 To run a scene, call `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`.
 
 ```sh
 sclk eval game 'return ProjectSettings.get_setting("application/run/main_scene")'
 sclk eval game <<'GD'
-var packed = sdk.load_scene("res://main.tscn")
-var err = change_scene_to_packed(packed)
+var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))
-    return err
+    return
 await scene_changed
-await sdk.wait_physics_steps(self, 3)
-return current_scene.get_child_count()
+return {"scene": String(current_scene.name), "children": current_scene.get_child_count()}
 GD
 ```
 
-For top-level functions, custom classes or a custom exit protocol, use `sclk guide run` and an external script.
+For top-level functions, custom classes or a custom exit protocol, use `sclk guide run` and an external script. For project scripts use `sclk api --project game`; for native APIs use `sclk api AnimationPlayer --search play`.
 
 ## Capture a frame
 
@@ -103,11 +125,15 @@ For top-level functions, custom classes or a custom exit protocol, use `sclk gui
 sclk capture PROJECT OUTPUT.png [--scene res://...] [--steps N]
 ```
 
-`capture` runs the scene normally, waits `--steps` physics steps (default 5) and saves the root viewport after drawing. `OUTPUT.png` must be a new `.png` file outside the project, in an existing directory without symlink components. `--scene` defaults to the main scene. Rendering is required: on Linux `sclk` uses `xvfb-run` with Mesa software OpenGL, GL Compatibility and dummy audio, so install `xvfb`, `xauth`, `libgl1-mesa-dri` and `libglx-mesa0` alongside Godot's X11 dependencies. On Debian 13, keep temporary directories free of spaces if `xvfb-run` reports `X11 Display is not available`. macOS and Windows need a graphical session. `capture` uses a 60-second timeout.
+`capture` loads the scene with `change_scene_to_packed`, awaits `scene_changed`, runs `--steps` physics steps (default 5) and saves the root viewport after drawing. It is a single frame, not GUI automation: each capture restarts the scene. For input, waiting, assertions and a screenshot in one process, use `sclk play` or `sclk eval` with `sdk.capture_image`.
+
+`OUTPUT.png` must end with `.png` and name a new file outside the project, with no existing file or symlink, an existing parent directory and no `.` or `..` components. Parent paths that Godot would rewrite, such as `%20`, backslashes on Unix, edge spaces or newlines, are rejected. The CLI writes a private staging file in that parent and publishes with a no-replace hard link only after success, so failures leave no output. Output is `{"ok":true,"scene":...,"output":...,"physics_steps":...,"width":...,"height":...}` with the absolute published path. If `application/run/main_scene` is not configured, the error lists found scenes and tells you to rerun with `--scene`.
+
+`--scene` defaults to the main scene. Rendering is required: on Linux `sclk` uses `xvfb-run` with Mesa software OpenGL, GL Compatibility and dummy audio, so install `xvfb-run`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and keep `TMPDIR` free of spaces. macOS and Windows need a graphical session. `capture` uses a 60-second timeout.
 
 ## Edit and save
 
-Close the editor and take a snapshot first: `sclk snapshot game backup`. Use `sclk inspect game` to find node paths, and pass `--scene res://other.tscn` for another scene. Use a fresh name for each new child. To edit through the SDK:
+Close the editor and take a snapshot first: `sclk snapshot game backup`. Use `sclk inspect game` to find node paths (`Player` and `Main/Player` both work), `sclk api --project game` for project script members, and `--scene res://other.tscn` for another scene. Use a fresh name for each new child. To edit through the SDK:
 
 ```sh
 sclk eval game <<'GD'
@@ -126,11 +152,11 @@ GD
 sclk inspect game --node Score
 ```
 
-Use `PackedScene.GEN_EDIT_STATE_MAIN` when editing to preserve inherited scripts; an ordinary runtime instance can pin inherited scripts when saved. Set `owner` on every new node you intend to pack. `sdk.save_scene` preserves existing scene UIDs and rejects compressed binary scenes on overwrite. Check the returned error. For resources, use `ResourceSaver.save(resource, "res://item.tres")`; for settings, use `ProjectSettings.set_setting(key, value)` and then `ProjectSettings.save()`. Run `sclk import game` after adding assets. Verify saved changes in a fresh command. To recover, run `sclk restore backup clean-game` and inspect the new copy. There is no in-place undo.
+Use `PackedScene.GEN_EDIT_STATE_MAIN` when editing to preserve inherited scripts; an ordinary runtime instance can pin inherited scripts when saved. Set `owner` on every new node you intend to pack. `sdk.save_scene` preserves existing scene UIDs and rejects compressed binary scenes on overwrite. Check the returned error. For resources, use `ResourceSaver.save(resource, "res://item.tres")`; for settings, use `ProjectSettings.set_setting(key, value)` and then `ProjectSettings.save()`. Run `sclk import game` after adding assets. Verify saved changes in a fresh command; `sclk inspect --runtime` shows `_ready` changes. To recover, run `sclk restore backup clean-game` and inspect the new copy. There is no in-place undo.
 
 ## Playtest with input
 
-Use the unedited game from `sclk --help` or a restored copy. Rendering prerequisites are the same as for `capture`. Output paths must be fresh absolute directories outside the game, under an existing parent without symlinks, backslashes or `.` and `..` components.
+Use the unedited game from `sclk --help` or a restored copy. Rendering prerequisites are the same as for `capture`. Output paths must be new absolute directories outside the game, under an existing parent without symlinks or `.` and `..` components. The example below uses POSIX shell expansion (`$PWD`) on Unix; on Windows pass local drive paths such as `C:/work/right` with forward slashes, not POSIX shell expansion or UNC paths.
 
 ```sh
 sclk capture original frame.png --steps 10
@@ -139,17 +165,36 @@ sclk play original playtest.gd -- "$PWD/right" right
 sclk play original playtest.gd -- "$PWD/idle" idle
 ```
 
-Compare `before.png` and `after.png`. With right input the player moves from x=100 to x=160; idle stays at x=100. The bundled example assumes the demo layout and POSIX paths. For another game, load its scene with `sdk.load_scene(path)`, pass the `PackedScene` to `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`. Use `sdk.press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `sdk.release_key(KEY_RIGHT)`. For UI clicks, `await sdk.click(self, Vector2(80, 40))`. Use `await sdk.capture_image(self)` after input and check both game state and pixels. Same-name projects can share Godot's `user://` and shader cache; give parallel Linux runs separate absolute `XDG_DATA_HOME` directories.
+Compare `before.png` and `after.png`. With right input the player moves from x=100 to x=160; idle stays at x=100. The bundled example assumes the demo layout. `capture` restarts the scene; for input, waiting, state assertions and a screenshot in one process use `play` or `eval`.
+
+For another game, load its scene with `sdk.load_scene(path)`, pass the `PackedScene` to `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`. After `scene_changed`, call methods on the live node and use `sdk.press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `sdk.release_key(KEY_RIGHT)`. For UI clicks, `await sdk.click(self, Vector2(80, 40))`. Use `await sdk.capture_image(self)` after input and check both state and pixels. Hold and release every key you press. `sclk inspect game --runtime` reports live state without writing a script.
+
+```sh
+sclk eval game <<'GD'
+var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+if err != OK:
+    push_error(error_string(err))
+    return
+await scene_changed
+var player = current_scene.get_node("Player")
+sdk.press_key(KEY_RIGHT)
+await sdk.wait_physics_steps(self, 30)
+sdk.release_key(KEY_RIGHT)
+return {"scene": String(current_scene.name), "x": player.position.x}
+GD
+```
+
+Same-name projects can share Godot's `user://` and shader cache; give parallel Linux runs separate absolute `XDG_DATA_HOME` directories.
 
 ## Copy and export
 
 `sclk snapshot PROJECT DIR` and `sclk restore SNAPSHOT NEW_PROJECT` copy ordinary files, hidden and untracked files, and UID sidecars. They omit `.git` and `.godot`, reject links and special files in the copied tree, and never replace a destination. Use fresh external destinations with existing, symlink-free parents. Staging happens on the destination filesystem and publication does not replace an existing target. Snapshots can contain private files; review before sharing.
 
-`sclk export PROJECT --preset Linux --output DIR` is Linux x86-64 only. Configure a Linux x86-64 preset in `export_presets.cfg`, disable embedded PCK and install the matching Godot 4.8 release template. Godot imports and exports a disposable copy with a 120-second engine timeout. `DIR` must be a new directory outside the project. Keep `game.x86_64` and `game.pck` together. Test the executable separately: export success does not establish game startup or gameplay correctness.
+`sclk export PROJECT --preset Linux --output DIR` is Linux x86-64 only. Install the matching Godot 4.8 release template and configure a Linux x86-64 preset in `export_presets.cfg` with a separate PCK; export fails if the preset or template is missing. Godot imports and exports a disposable copy with a 120-second engine timeout and never edits the source project. `DIR` must be a new directory outside the project. Output is `{"ok":true,"executable":...,"pck":...}`. Keep `game.x86_64` and `game.pck` together. Launch the result independently to verify startup; export success does not establish game startup or gameplay correctness. Do not put automation scripts under `res://`, even as symlinks.
 
 ## Verify a build
 
-On Debian 13 x86-64, [the orb setup](../.agents/setup) installs the build tools, Godot editor, Linux template and test dependencies. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and `python3 tests/verify.py`. The last command uses Cargo's reported binary and requires the official editor on `PATH` or in `GODOT_BIN`, Python 3.10+, Pillow and rendering dependencies. Python is not required to run `sclk`.
+On Debian 13 x86-64, [the orb setup](../.agents/setup) installs the build tools, Godot editor, Linux template and test dependencies. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and `python3 tests/verify.py`. The last command builds the binary, runs the original 33 acceptance tests and every other discovered `test_*.py` module, including agent CLI tests, against that binary. It requires the official editor on `PATH` or in `GODOT_BIN`, Python 3.10+, Pillow and rendering dependencies. Python is not required to run `sclk`.
 
 Run this independent check on the original three-file example before importing it. It exports copies, launches the executable and rejects unexpected scripts in the pack:
 
