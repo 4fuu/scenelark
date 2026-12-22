@@ -2,26 +2,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 
-const USAGE: &str = "usage: sclk run PROJECT EXTERNAL.gd [--render] [--timeout SECONDS] [-- args...]; arguments after -- follow Godot CLI semantics (edge whitespace is trimmed, %20 becomes a space)";
 const DEFAULT_TIMEOUT: &str = "60";
 const MAX_TIMEOUT_SECONDS: u64 = 86_400;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Command {
-    Run(Run),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Run {
-    pub project: PathBuf,
-    pub entry: PathBuf,
-    pub render: bool,
-    pub timeout: Duration,
-    pub args: Vec<OsString>,
-}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -33,32 +19,36 @@ pub struct Run {
 )]
 struct Cli {
     #[command(subcommand)]
-    command: RawCommand,
+    command: Command,
 }
 
 #[derive(Debug, Subcommand)]
-enum RawCommand {
+pub enum Command {
     /// Run one external SceneTree script against a Godot project
-    Run(RawRun),
+    Run(Run),
+}
+
+fn path_value() -> impl TypedValueParser<Value = PathBuf> {
+    OsStringValueParser::new().try_map(|value| {
+        if value.is_empty() {
+            Err("path must not be empty")
+        } else {
+            Ok(PathBuf::from(value))
+        }
+    })
 }
 
 #[derive(Debug, Args)]
-struct RawRun {
+pub struct Run {
     /// Existing empty directory or directory containing project.godot
-    #[arg(
-        value_name = "PROJECT",
-        value_parser = clap::builder::OsStringValueParser::new()
-    )]
-    project: OsString,
+    #[arg(value_parser = path_value())]
+    pub project: PathBuf,
     /// External GDScript entry point outside the project
-    #[arg(
-        value_name = "EXTERNAL.gd",
-        value_parser = clap::builder::OsStringValueParser::new()
-    )]
-    entry: OsString,
+    #[arg(value_name = "EXTERNAL.gd", value_parser = path_value())]
+    pub entry: PathBuf,
     /// Run under Xvfb with Mesa software OpenGL
     #[arg(long, overrides_with = "render")]
-    render: bool,
+    pub render: bool,
     /// Timeout in seconds (default 60, max 86400)
     #[arg(
         long,
@@ -68,10 +58,10 @@ struct RawRun {
         allow_hyphen_values = true,
         overrides_with = "timeout"
     )]
-    timeout: Duration,
+    pub timeout: Duration,
     /// Arguments forwarded to Godot after --
     #[arg(last = true, value_name = "ARGS", allow_hyphen_values = true)]
-    args: Vec<OsString>,
+    pub args: Vec<OsString>,
 }
 
 pub fn parse() -> Result<Command, String> {
@@ -91,29 +81,13 @@ where
         },
     };
 
-    match cli.command {
-        RawCommand::Run(raw) => {
-            if raw.project.is_empty() {
-                return Err("project path must not be empty".to_owned());
-            }
-            if raw.entry.is_empty() {
-                return Err("entry script path must not be empty".to_owned());
-            }
-            Ok(Command::Run(Run {
-                project: PathBuf::from(raw.project),
-                entry: PathBuf::from(raw.entry),
-                render: raw.render,
-                timeout: raw.timeout,
-                args: raw.args,
-            }))
-        }
-    }
+    Ok(cli.command)
 }
 
 fn parse_timeout(value: &str) -> Result<Duration, String> {
     let seconds = value
         .parse::<f64>()
-        .map_err(|_| format!("invalid timeout: {value:?}; {USAGE}"))?;
+        .map_err(|_| format!("invalid timeout: {value:?}"))?;
     if !seconds.is_finite() || seconds <= 0.0 {
         return Err(format!(
             "timeout must be a positive number of seconds: {value:?}"
