@@ -28,7 +28,7 @@ static func fail(tree: SceneTree, message: String) -> void:
 static func load_scene(path: String) -> PackedScene:
 	if path.is_empty():
 		return null
-	return ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
+	return ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
 
 
 static func find_node(root: Node, path: String) -> Node:
@@ -40,11 +40,23 @@ static func find_node(root: Node, path: String) -> Node:
 static func save_scene(root: Node, path: String) -> Error:
 	if root == null or path.is_empty():
 		return ERR_INVALID_PARAMETER
+	var existing := _existing_scene_uid(path)
+	if not existing["error"].is_empty():
+		return ERR_INVALID_DATA
+	if existing["uid"] != ResourceUID.INVALID_ID:
+		var extension := path.get_extension().to_lower()
+		if extension != "tscn" and extension != "scn":
+			return ERR_INVALID_DATA
 	var packed := PackedScene.new()
 	var pack_error := packed.pack(root)
 	if pack_error != OK:
 		return pack_error
-	return ResourceSaver.save(packed, path)
+	var save_error := ResourceSaver.save(packed, path)
+	if save_error != OK:
+		return save_error
+	if existing["uid"] != ResourceUID.INVALID_ID:
+		return ResourceSaver.set_uid(path, existing["uid"])
+	return OK
 
 
 static func press_key(keycode: Key) -> void:
@@ -81,6 +93,74 @@ static func _send_key(keycode: Key, pressed: bool) -> void:
 	event.pressed = pressed
 	Input.parse_input_event(event)
 	Input.flush_buffered_events()
+
+
+static func _existing_scene_uid(path: String) -> Dictionary:
+	if DirAccess.dir_exists_absolute(path):
+		return {"error": "target is a directory: " + path, "uid": ResourceUID.INVALID_ID}
+	if not FileAccess.file_exists(path):
+		return {"error": "", "uid": ResourceUID.INVALID_ID}
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {"error": "cannot read existing scene: " + path, "uid": ResourceUID.INVALID_ID}
+	var magic_bytes := file.get_buffer(4)
+	if magic_bytes.size() < 4:
+		file.close()
+		return {"error": "cannot inspect existing scene: " + path, "uid": ResourceUID.INVALID_ID}
+	var magic := magic_bytes.get_string_from_ascii()
+	if magic == "RSCC":
+		file.close()
+		return {"error": "compressed binary scene UID cannot be preserved: " + path, "uid": ResourceUID.INVALID_ID}
+	if magic == "RSRC":
+		var result := _binary_scene_uid(file, path)
+		file.close()
+		return result
+	file.seek(0)
+	var header := file.get_line().strip_edges()
+	file.close()
+	return _text_scene_uid(header, path)
+
+
+static func _text_scene_uid(header: String, path: String) -> Dictionary:
+	if not header.begins_with("[gd_scene") or not header.ends_with("]"):
+		return {"error": "existing file is not a text scene: " + path, "uid": ResourceUID.INVALID_ID}
+	var marker := "uid=\""
+	var start := header.find(marker)
+	if start == -1:
+		return {"error": "", "uid": ResourceUID.INVALID_ID}
+	start += marker.length()
+	var end := header.find("\"", start)
+	if end == -1 or header.find(marker, end + 1) != -1:
+		return {"error": "ambiguous scene UID in " + path, "uid": ResourceUID.INVALID_ID}
+	var uid := ResourceUID.text_to_id(header.substr(start, end - start))
+	if uid == ResourceUID.INVALID_ID:
+		return {"error": "invalid scene UID in " + path, "uid": ResourceUID.INVALID_ID}
+	return {"error": "", "uid": uid}
+
+
+static func _binary_scene_uid(file: FileAccess, path: String) -> Dictionary:
+	var big_endian := file.get_32()
+	file.get_32()
+	file.big_endian = big_endian != 0
+	var version_major := file.get_32()
+	file.get_32()
+	file.get_32()
+	var type_length := file.get_32()
+	if type_length < 0 or type_length > 1024:
+		return {"error": "invalid binary scene header: " + path, "uid": ResourceUID.INVALID_ID}
+	var type_bytes := file.get_buffer(type_length)
+	if type_bytes.size() != type_length:
+		return {"error": "truncated binary scene header: " + path, "uid": ResourceUID.INVALID_ID}
+	if version_major != 4 or type_length != 12 or not type_bytes.get_string_from_utf8().begins_with("PackedScene"):
+		return {"error": "unsupported binary scene header: " + path, "uid": ResourceUID.INVALID_ID}
+	file.get_64()
+	var flags := file.get_32()
+	var uid_raw := file.get_64()
+	if file.get_error() != OK:
+		return {"error": "truncated binary scene header: " + path, "uid": ResourceUID.INVALID_ID}
+	if (flags & 2) == 0 or uid_raw == -1:
+		return {"error": "", "uid": ResourceUID.INVALID_ID}
+	return {"error": "", "uid": uid_raw}
 
 
 static func _finish(tree: SceneTree, outcome: Dictionary) -> void:
