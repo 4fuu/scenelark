@@ -1,16 +1,11 @@
 <p align="center">
-  <img src="docs/assets/scenelark.jpg" alt="Scenelark icon: a blue and white bird with a yellow sparkle on a dark navy background" width="140">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <img src="docs/assets/wordmark-light.svg" alt="Scenelark" width="440">
+  </picture>
 </p>
 
-<h1 align="center">Scenelark</h1>
-
-<p align="center">Inspect, edit and playtest Godot 4.8 projects from the terminal.</p>
-
-<p align="center">
-  <img src="docs/assets/demo.png" alt="Moonlit Clover Meadow demo: a 640 by 360 pixel-art night meadow with a fox-like player, stars, moon and pines" width="640">
-</p>
-
-<p align="center"><em>The Moonlit Clover Meadow demo created by <code>sclk example create</code>, captured with <code>sclk capture</code>.</em></p>
+Scenelark lets coding agents inspect, edit and playtest standard Godot 4.8 projects from the terminal.
 
 **Start with `sclk --help`.** It prints the complete offline workflow. `sclk guide` adds focused recipes for api, inspect, capture, import, eval, run, edit, play, export and sdk, and `sclk example` prints complete external GDScript. Commands that run a project start a fresh official Godot 4.8 editor process and report one JSON object; missing-scene failures and truncation hints name the next step. Discovery commands avoid starting the main scene, but project settings, autoloads and script initialization can still run, so snapshot first. The game needs no plugin, SDK or running service.
 
