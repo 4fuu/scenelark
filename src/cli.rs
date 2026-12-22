@@ -132,6 +132,9 @@ pub enum Command {
     #[command(subcommand)]
     Engine(Engine),
     /// Diagnose the engine, rendering and cache without installing or downloading
+    #[command(
+        after_help = "Rendering modes:\n  auto      use native rendering to read frames (default); on Linux fall back\n            to Xvfb + Mesa when no usable native renderer is available\n  software  force Xvfb + Mesa on Linux only\n  gpu       require confirmed hardware rendering; refuse software or\n            unconfirmed hardware\n\nmacOS and Windows need an available graphical session."
+    )]
     Doctor {
         /// Rendering mode to diagnose: auto, gpu or software (default: auto)
         #[arg(long, value_enum, value_name = "MODE", overrides_with = "renderer")]
@@ -206,7 +209,7 @@ pub enum Example {
 
 #[derive(Debug, Subcommand)]
 pub enum Engine {
-    /// Locate the selected editor path without launching, verifying or downloading it
+    /// Show the selected editor path without launching, downloading or checking the PATH version; managed cache entries are verified
     Status,
     /// Download and verify the pinned Godot 4.8 editor for this platform (with --offline, use the cache only)
     Install,
