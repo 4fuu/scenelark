@@ -1,7 +1,7 @@
 extends SceneTree
 ## Scenelark example: builds the standalone "Moonlit Clover Meadow" game in an
 ## existing empty project directory. Run with:
-##   ./sclk run PROJECT examples/create.gd
+##   sclk run PROJECT examples/create.gd
 ## The script writes one JSON object to the new file named by SCLK_RESULT.
 ## Success writes {"ok":true,...}; expected refusals and failures write
 ## {"ok":false,"error":...} and then quit(0) so the runner reports the error and

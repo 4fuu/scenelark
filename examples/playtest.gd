@@ -1,7 +1,7 @@
 extends SceneTree
-## Scenelark PoC playtest example for the "Moonlit Clover Meadow" sample game.
+## Scenelark playtest example for the "Moonlit Clover Meadow" sample game.
 ## Run with:
-##   ./sclk run PROJECT examples/playtest.gd --render -- ABS_OUTPUT_DIR right|idle
+##   sclk play PROJECT examples/playtest.gd -- ABS_OUTPUT_DIR right|idle
 ## Writes one JSON result object to the new file named by SCLK_RESULT and saves
 ## before.png/after.png in the new external ABS_OUTPUT_DIR.
 

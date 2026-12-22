@@ -34,7 +34,7 @@ The caller owns the external `SceneTree` script. Plain scripts keep working with
 
 Keep helpers small: load a scene without stale cache, find a node, pack and save with explicit ownership, inject and flush input, wait for physics steps, capture after drawing, report a failed check and finish. Require scripts to release held inputs. Keep example-specific node paths, expected coordinates and colors in examples and tests. A screenshot needs a real renderer and a fresh external directory. Reject ambiguous destinations before creating anything.
 
-| Proposed command | Effect and failure boundary |
+| Command | Effect and failure boundary |
 | --- | --- |
 | `init PROJECT` | Create a minimal standard project in a new or empty directory. Refuse existing content. The sample game remains a separate example. |
 | `run PROJECT SCRIPT` | Run an external script against the project, preserving the existing protocol. |

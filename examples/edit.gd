@@ -1,7 +1,7 @@
 extends SceneTree
 ## Scenelark SDK example: edits the saved main scene through the optional SDK.
 ## Run with:
-##   ./sclk run PROJECT examples/edit.gd
+##   sclk run PROJECT examples/edit.gd
 ## Moves Main/Player to x=137, saves res://main.tscn and reports one JSON result.
 
 const SCENE_PATH := "res://main.tscn"

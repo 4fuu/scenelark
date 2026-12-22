@@ -1,69 +1,45 @@
 # Scenelark
 
-Scenelark (`sclk`) lets coding agents edit and playtest Godot projects from the command line. Each run starts a fresh Godot process and runs a native GDScript file outside the game project. No editor UI or project plugin is required.
+Scenelark (`sclk`) lets coding agents edit and playtest standard Godot projects from the command line. A Rust executable starts a fresh Godot editor process for each external GDScript and returns JSON. The game needs no plugin, SDK or running service.
 
-This is a **Linux x86-64 proof of concept**. Run only trusted projects and scripts. Both have your account's permissions, including project autoloads. Failed runs can leave changes on disk. Inspect them before retrying and run only one writer per project.
+Linux x86-64 is the tested game workflow. **Use trusted scripts and projects only.** Autoloads and scripts run with your permissions. Failed edits can persist. Take a snapshot first and keep other writers, including the editor, out of the project during a run.
 
 ## Create a game
 
-From the repository root, use Python 3.10 or later and the [Godot 4.8 stable editor binary](https://github.com/godotengine/godot/releases/tag/4.8-stable). Put `godot` on `PATH` or set `GODOT_BIN` to its absolute path.
+Build from the repository root with Rust 1.85 or newer. Use the [Godot 4.8 stable editor](https://github.com/godotengine/godot/releases/tag/4.8-stable) on `PATH` as `godot`, set `GODOT_BIN` to its absolute path, or run `sclk engine install` after building (requires `curl` and `unzip`).
 
 ```sh
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+sclk engine status
 demo=$(mktemp -d)
 mkdir "$demo/game"
-./sclk run "$demo/game" examples/create.gd
-"${GODOT_BIN:-godot}" --headless --path "$demo/game" --quit-after 5
+sclk run "$demo/game" examples/create.gd
 ```
 
-The [creation script](examples/create.gd) refuses to overwrite a nonempty directory. Expect JSON with `"ok":true`, then `PLAYER_READY` from Godot running the game independently. The project contains only `project.godot`, `main.tscn` and `player.gd`.
+Expect `"ok":true` and three files: `project.godot`, `main.tscn` and `player.gd`. Open the game in Godot or run it independently with `godot --headless --path "$demo/game" --quit-after 5` using your editor executable. Look for `PLAYER_READY`.
 
-For an example of editing an existing scene, the [edit test](tests/test_edit.py) moves the player to x=137, saves the scene and checks the position in a fresh process.
+The [creation script](examples/create.gd) needs an empty directory. For a blank project instead, use `sclk init "$demo/blank"`.
 
 ## Playtest without a desktop
 
-Godot's `--headless` driver does not draw frames. For screenshots, `--render` runs Godot under Xvfb with Mesa software OpenGL. On Debian, install `xvfb`, `xauth`, `libgl1-mesa-dri` and `libglx-mesa0` alongside Godot's X11 dependencies.
+On Debian, install `xvfb`, `xauth`, `libgl1-mesa-dri` and `libglx-mesa0` alongside Godot's X11 dependencies. `play` enables rendering just like `run --render`.
 
 ```sh
-./sclk run "$demo/game" examples/playtest.gd --render -- "$demo/right" right
-./sclk run "$demo/game" examples/playtest.gd --render -- "$demo/idle" idle
+sclk play "$demo/game" examples/playtest.gd -- "$demo/right" right
+sclk play "$demo/game" examples/playtest.gd -- "$demo/idle" idle
 ```
 
-The [playtest](examples/playtest.gd) injects a right-arrow event into Godot for 30 physics steps, releases it and checks that the player stops. The player moves from x=100 to x=160. The idle control stays at x=100. Compare `before.png` and `after.png` in each new output directory.
+The [playtest](examples/playtest.gd) holds the right arrow for 30 physics steps, then checks that the player stops. Compare `before.png` and `after.png` in each output directory. The player moves from x=100 to x=160 with input and stays at x=100 without it.
 
-Choose a new directory outside the project under an existing parent. Pass its absolute path without symlinks, backslashes, `.` or `..` components.
+## Edit without losing the original
 
-## Run your own automation
-
-```text
-./sclk run PROJECT EXTERNAL.gd [--render] [--timeout SECONDS] [-- args...]
+```sh
+sclk snapshot "$demo/game" "$demo/backup"
+sclk run "$demo/game" examples/edit.gd
+sclk restore "$demo/backup" "$demo/restored"
 ```
 
-Use an existing empty directory or a directory containing `project.godot`. Godot resolves `res://` there. For imported assets or cross-file global classes, run `godot --headless --import` in the project first. This writes import caches and sidecar files. Scenelark never imports automatically.
+The [edit script](examples/edit.gd) uses the bundled SDK to move the player to x=137. Restore creates another project at the original position without overwriting the edited game.
 
-Keep automation outside the project. Do not symlink it into the game: Godot can include linked scripts in exports. Save this as `inspect.gd` outside the project and run `./sclk run "$demo/game" inspect.gd`:
-
-```gdscript
-extends SceneTree
-
-func _initialize():
-    var result = FileAccess.open(OS.get_environment("SCLK_RESULT"), FileAccess.WRITE)
-    if not result or not Engine.print_error_messages:
-        quit(1)
-        return
-    var scene = ProjectSettings.get_setting("application/run/main_scene")
-    result.store_string(JSON.stringify({"ok": true, "scene": scene}))
-    result.close()
-    quit(0)
-```
-
-Write one JSON object to the temporary `SCLK_RESULT` file, close it and call `quit(0)`. For a failed check, write `{"ok":false,"error":"reason"}` instead. Keep diagnostics enabled, but report failures explicitly: log matching can miss suppressed errors and long messages without a GDScript backtrace.
-
-The CLI returns one JSON object on stdout and routes Godot logs to stderr. A missing or invalid result, nonzero exit, detected engine error or timeout fails the command. The timeout defaults to 60 seconds and accepts positive values up to 86,400 seconds.
-
-Read arguments after `--` with `OS.get_cmdline_user_args()`. Godot trims surrounding whitespace and converts `%20` to spaces. Save persistent outputs outside both the game and the temporary result directory, which the CLI removes on exit.
-
-## Verify a Linux export
-
-Install the matching Godot 4.8 Linux x86-64 release template. Run `python3 tests/check_export.py "$demo/game"` on the original three-file example before importing it. The [export check](tests/check_export.py) works on copies, starts the standalone executable with its companion PCK, and checks that `player.gd` is the only GDScript in the pack. It prints `ok` on success and discards the temporary builds.
-
-For the CLI, scene editing and visual regression tests, install Pillow in your Python environment and run `python3 -m unittest discover -s tests -v` with Godot 4.8 and the rendering dependencies above.
+See the [command guide](docs/usage.md) to write external scripts, choose an engine and export a Linux game. See the [architecture and acceptance criteria](docs/architecture.md) for process isolation, diagnostics and verification.

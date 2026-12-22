@@ -1,0 +1,39 @@
+name: Check and package
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 25
+    steps:
+      - run: apt-get update -qq && apt-get install -y sudo ca-certificates git procps
+      - uses: actions/checkout@v4
+      - run: .agents/setup
+      - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: python3 tests/verify.py
+      - run: cargo build --release --locked
+      - run: tar -czf sclk-linux-x86_64.tar.gz -C target/release sclk
+      - run: bash tests/package.sh sclk-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sclk-linux-x86_64
+          path: sclk-linux-x86_64.tar.gz
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+        env:
+          TMPDIR: ${{ runner.temp }}
+      - run: cargo build --release --locked && target/release/sclk --version
+      - run: tar -czf sclk-macos.tar.gz -C target/release sclk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sclk-macos
+          path: sclk-macos.tar.gz
