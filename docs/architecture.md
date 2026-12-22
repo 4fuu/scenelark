@@ -82,7 +82,7 @@ Before the first release, the repository has only source builds and the `.in` te
 
 Publishing is a manual, explicitly authorized release flow modeled on `4fuu/uri-agent`. Versions use `YYYY.MDD.REVISION` in Asia/Hong_Kong. The release workflow validates the version and date, runs the same CI jobs, stages the tested archives without rebuilding, computes hashes, updates `Formula/sclk.rb` and `bucket/sclk.json` on `main` with the real release URLs and hashes, creates tag `v<version>` and publishes the release. It then runs installer smoke checks for the Linux script, Homebrew formula and Scoop manifest payload. A published tag and its assets are never replaced; a bad release is fixed with a new revision. The [release guide](release.md) owns the exact procedure.
 
-After publication, users install through the Linux shell script, the Apple Silicon Homebrew tap, or the Windows x64 Scoop bucket. Archives contain only `sclk` (Unix) or `sclk.exe` (Windows); Godot is still installed separately, and managed `sclk engine install` remains Linux x86-64 only. The [installation guide](installation.md) owns the channel commands and verification details.
+After publication, users install through the Linux shell script, the Apple Silicon Homebrew tap, or the Windows x64 Scoop bucket. Archives contain `sclk` (Unix) or `sclk.exe` (Windows) plus `LICENSE`; Godot is still installed separately, and managed `sclk engine install` remains Linux x86-64 only. The [installation guide](installation.md) owns the channel commands and verification details.
 
 ## What is verified
 
