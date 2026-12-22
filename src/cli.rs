@@ -24,6 +24,26 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Create a standard project in a new or empty directory
+    Init { project: PathBuf },
+    /// Copy project files to a new directory without caches or Git data
+    Snapshot {
+        project: PathBuf,
+        destination: PathBuf,
+    },
+    /// Restore a snapshot to a new project directory
+    Restore {
+        snapshot: PathBuf,
+        destination: PathBuf,
+    },
+    /// Export a disposable copy using a Linux x86-64 preset
+    Export {
+        project: PathBuf,
+        #[arg(long)]
+        preset: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Run one external SceneTree script against a Godot project
     Run(Run),
 }
@@ -114,6 +134,7 @@ mod tests {
     fn run_from(command: Command) -> Run {
         match command {
             Command::Run(run) => run,
+            _ => panic!("expected run"),
         }
     }
 

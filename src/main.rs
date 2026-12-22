@@ -3,6 +3,8 @@ mod engine;
 mod project;
 mod protocol;
 mod supervisor;
+mod tree;
+mod workspace;
 
 use std::process::ExitCode;
 
@@ -17,6 +19,20 @@ impl From<String> for Failure {
 
 async fn dispatch() -> Result<String, Failure> {
     match cli::parse()? {
+        cli::Command::Init { project } => workspace::init(&project),
+        cli::Command::Snapshot {
+            project,
+            destination,
+        }
+        | cli::Command::Restore {
+            snapshot: project,
+            destination,
+        } => workspace::duplicate(&project, &destination),
+        cli::Command::Export {
+            project,
+            preset,
+            output,
+        } => workspace::export(&project, &preset, &output).await,
         cli::Command::Run(run) => {
             let project = project::Project::open(&run.project)?;
             let entry = project.entry(&run.entry)?;
