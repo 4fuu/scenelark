@@ -10,7 +10,19 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCLK = ROOT / "sclk"
+
+
+def resolve_sclk():
+    override = os.environ.get("SCLK_BIN")
+    if override:
+        path = Path(override)
+        if not path.is_absolute():
+            raise AssertionError("SCLK_BIN must be an absolute path")
+        return path
+    return ROOT / "target" / "debug" / "sclk"
+
+
+SCLK = resolve_sclk()
 CREATE = ROOT / "examples" / "create.gd"
 PROJECT_FILES = {"project.godot", "main.tscn", "player.gd"}
 
