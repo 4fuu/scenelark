@@ -229,11 +229,18 @@ try {
     New-Item -ItemType Directory -Path $noTools | Out-Null
     $cacheDir = Join-Path $work 'cache'
     $env:XDG_CACHE_HOME = $cacheDir
-    $env:PATH = $noTools
-    $missingStatus = Invoke-Sclk @('engine', 'status') -AllowFailure
-    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) 'empty-cache engine status created the cache'
     $cold = Join-Path $work 'cold'
     New-Item -ItemType Directory -Path $cold | Out-Null
+    $env:PATH = $noTools
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
+    $missingStatus = Invoke-Sclk @('engine', 'status') -AllowFailure
+    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) 'empty-cache engine status created the cache'
+    $coldOffline = Invoke-Sclk @('--offline', 'eval', $cold, 'return 42') -AllowFailure
+    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) '--offline cold eval created the cache'
+    $env:SCLK_OFFLINE = '1'
+    $coldEnv = Invoke-Sclk @('eval', $cold, 'return 42') -AllowFailure
+    Assert-True (-not (Test-Path -LiteralPath $cacheDir)) 'SCLK_OFFLINE cold eval created the cache'
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
     $env:PATH = $cleanPath
     $firstEval = Invoke-Sclk @('eval', $cold, 'return 42') -TimeoutMs 300000
     Assert-True ([int]$firstEval.Data.value -eq 42) "first managed eval returned $($firstEval.Data.value)"
@@ -245,24 +252,25 @@ try {
     Write-Host "windows: checking offline managed reuse without download tools"
     $env:PATH = $noTools
     Remove-Item Env:GODOT_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
     $managedStatus = Invoke-Sclk @('engine', 'status')
     Assert-True (Same-Path ([string]$managedStatus.Data.path) $godot) `
         "managed engine status selected $($managedStatus.Data.path), expected $godot"
     $offlineStatus = Invoke-Sclk @('--offline', 'engine', 'status')
     Assert-True (Same-Path ([string]$offlineStatus.Data.path) $godot) `
         "--offline engine status selected $($offlineStatus.Data.path), expected $godot"
+    $offlineInstall = Invoke-Sclk @('--offline', 'engine', 'install')
+    Assert-True (Same-Path ([string]$offlineInstall.Data.path) $godot) `
+        "--offline engine install selected $($offlineInstall.Data.path), expected $godot"
+    $offlineEval = Invoke-Sclk @('--offline', 'eval', $cold, 'return 42')
+    Assert-True ([int]$offlineEval.Data.value -eq 42) "--offline eval returned $($offlineEval.Data.value)"
     $env:SCLK_OFFLINE = '1'
     $envStatus = Invoke-Sclk @('engine', 'status')
     Assert-True (Same-Path ([string]$envStatus.Data.path) $godot) `
         "SCLK_OFFLINE engine status selected $($envStatus.Data.path), expected $godot"
-    $offlineInstall = Invoke-Sclk @('--offline', 'engine', 'install')
-    Assert-True (Same-Path ([string]$offlineInstall.Data.path) $godot) `
-        "--offline engine install selected $($offlineInstall.Data.path), expected $godot"
     $envInstall = Invoke-Sclk @('engine', 'install')
     Assert-True (Same-Path ([string]$envInstall.Data.path) $godot) `
         "SCLK_OFFLINE engine install selected $($envInstall.Data.path), expected $godot"
-    $offlineEval = Invoke-Sclk @('--offline', 'eval', $cold, 'return 42')
-    Assert-True ([int]$offlineEval.Data.value -eq 42) "--offline eval returned $($offlineEval.Data.value)"
     $envEval = Invoke-Sclk @('eval', $cold, 'return 42')
     Assert-True ([int]$envEval.Data.value -eq 42) "SCLK_OFFLINE eval returned $($envEval.Data.value)"
     Remove-Item Env:SCLK_OFFLINE -ErrorAction SilentlyContinue
@@ -288,15 +296,19 @@ try {
     } catch {
         Copy-Item -LiteralPath $godot -Destination $pathGodot
     }
+    $pathCache = Join-Path $work 'path-cache'
+    $env:XDG_CACHE_HOME = $pathCache
     $env:GODOT_BIN = ''
-    $env:PATH = "$pathBin;$cleanPath"
+    $env:PATH = "$pathBin;$noTools"
     $pathStatus = Invoke-Sclk @('engine', 'status')
     Assert-True (Same-Path ([string]$pathStatus.Data.path) $pathGodot) `
         "PATH engine status selected $($pathStatus.Data.path), expected $pathGodot"
     $pathEval = Invoke-Sclk @('eval', $blank, 'return Engine.get_version_info().get("string", "")')
     Assert-True ([string]$pathEval.Data.value -match '^4\.8') "PATH-discovered Godot returned $($pathEval.Data.value)"
+    Assert-True (-not (Test-Path -LiteralPath $pathCache)) 'PATH discovery created or used managed cache'
     $env:GODOT_BIN = $godot
     $env:PATH = $cleanPath
+    $env:XDG_CACHE_HOME = $cacheDir
 
     Write-Host "windows: creating a real game, importing, evaluating and inspecting it"
     $game = Join-Path $work 'game space'
