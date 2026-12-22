@@ -7,7 +7,7 @@ or rollback.
 
   sclk eval game 'return ProjectSettings.get_setting("application/run/main_scene")'
 sclk eval game <<'GD'
-var err = change_scene_to_packed(sdk.load_scene("res://main.tscn"))
+var err = change_scene_to_packed(sdk.load_runtime_scene("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))
     return
@@ -19,6 +19,8 @@ Start the first line of the body at column 1. The body is reindented one level
 (leading tabs become four spaces); lines inside triple-quoted strings are kept
 verbatim, so multiline text is not rewritten. Escaped newlines like "\n" are also
 safe. Generated task.gd starts your body at line 3: subtract 2 from task.gd line
-numbers in diagnostics. Use --render for GPU resources and sclk guide run for
-full scripts or custom exit protocols. Project scripts: sclk api --project game.
-Native APIs: sclk api AnimationPlayer --search play.
+numbers in diagnostics. Runtime snippets use sdk.load_runtime_scene() so shared
+resources match a direct game run; sdk.load_scene() keeps deep refresh for edits.
+Use --render for GPU resources and sclk guide run for full scripts or custom exit
+protocols. Project scripts: sclk api --project game. Native APIs: sclk api
+AnimationPlayer --search play.

@@ -59,8 +59,9 @@ func _playtest() -> Dictionary:
 	var main_scene_path := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if main_scene_path.is_empty():
 		return _failure("application/run/main_scene is not configured")
+	# Use Godot's default cache so shared resources match a direct game run.
 	var packed := ResourceLoader.load(
-		main_scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE
+		main_scene_path, "PackedScene", ResourceLoader.CACHE_MODE_REUSE
 	) as PackedScene
 	if packed == null:
 		return _failure("cannot load configured main scene: " + main_scene_path)

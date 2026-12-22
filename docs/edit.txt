@@ -18,10 +18,12 @@ return error_string(err)
 GD
 sclk inspect game --node Score
 
-Use GEN_EDIT_STATE_MAIN for editing to preserve inherited scripts. Set owner on
-every new node you intend to pack. For resources use ResourceSaver.save(resource,
-"res://item.tres"); for settings use ProjectSettings.set_setting(key, value)
-then ProjectSettings.save(). Check returned errors. Run sclk import game after
-adding assets. Verify saved changes with a new command; sclk inspect --runtime
-shows _ready changes. To recover, use sclk restore backup clean-game and inspect
-the new copy. No in-place undo.
+Use GEN_EDIT_STATE_MAIN for editing to preserve inherited scripts. sdk.load_scene
+deep-refreshes caches so same-process reloads after save see nested changes;
+runtime snippets use sdk.load_runtime_scene() for native shared-resource
+semantics. Set owner on every new node you intend to pack. For resources use
+ResourceSaver.save(resource, "res://item.tres"); for settings use
+ProjectSettings.set_setting(key, value) then ProjectSettings.save(). Check
+returned errors. Run sclk import game after adding assets. Verify saved changes
+with a new command; sclk inspect --runtime shows _ready changes. To recover, use
+sclk restore backup clean-game and inspect the new copy. No in-place undo.

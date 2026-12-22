@@ -129,6 +129,35 @@ position = Vector2(9, 0)
 script = ExtResource("1_tick")
 """
 
+ITEM_RESOURCE = """[gd_resource type="Resource" format=3]
+
+[resource]
+resource_name = "Item"
+"""
+
+IDENTITY_STATE = """extends Node
+const HERO = preload("res://hero.gd")
+const ITEM = preload("res://item.tres")
+"""
+
+IDENTITY_HERO = """extends Node2D
+@export var item: Resource
+
+func _ready() -> void:
+\tposition = Vector2(1 if is_instance_of(self, State.HERO) else 0, 1 if item == State.ITEM else 0)
+\tprint("READY ", position)
+"""
+
+IDENTITY_SCENE = """[gd_scene format=3]
+
+[ext_resource type="Script" path="res://hero.gd" id="1_hero"]
+[ext_resource type="Resource" path="res://item.tres" id="2_item"]
+
+[node name="World" type="Node2D"]
+script = ExtResource("1_hero")
+item = ExtResource("2_item")
+"""
+
 
 def write(path, text):
     path = Path(path)
@@ -218,6 +247,60 @@ def make_big_project(path):
     write(path / "target.gd", "extends Label\nfunc label() -> String:\n\treturn text\n")
     write(path / "other.tscn", '[gd_scene format=3]\n\n[node name="Other" type="Node2D"]\n')
     return path
+
+
+def make_identity_project(path):
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    write(
+        path / "project.godot",
+        project_text("res://world.tscn", "Identity").replace(
+            "[display]",
+            '[autoload]\nState="*res://state.gd"\n\n[display]',
+        ),
+    )
+    write(path / "state.gd", IDENTITY_STATE)
+    write(path / "hero.gd", IDENTITY_HERO)
+    write(path / "item.tres", ITEM_RESOURCE)
+    write(path / "world.tscn", IDENTITY_SCENE)
+    return path
+
+
+def add_shared_item_to_demo(path):
+    path = Path(path)
+    write(path / "item.tres", ITEM_RESOURCE)
+    write(
+        path / "state.gd",
+        'extends Node\nconst ITEM = preload("res://item.tres")\n',
+    )
+    settings = path / "project.godot"
+    settings.write_text(
+        settings.read_text(encoding="utf-8") + '\n[autoload]\nState="*res://state.gd"\n',
+        encoding="utf-8",
+    )
+    player = path / "player.gd"
+    text = player.read_text(encoding="utf-8")
+    text = text.replace("extends Node2D\n", "extends Node2D\n@export var item: Resource\n", 1)
+    text = text.replace(
+        '\tprint("PLAYER_READY")\n',
+        '\tprint("PLAYER_READY")\n\tprint("SHARED ", item == State.ITEM)\n',
+        1,
+    )
+    player.write_text(text, encoding="utf-8")
+    scene = path / "main.tscn"
+    lines = scene.read_text(encoding="utf-8").splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("[ext_resource "):
+            lines.insert(
+                index + 1,
+                '[ext_resource type="Resource" path="res://item.tres" id="2_item"]',
+            )
+            break
+    for index, line in enumerate(lines):
+        if line.startswith('script = ExtResource("'):
+            lines.insert(index + 1, 'item = ExtResource("2_item")')
+            break
+    scene.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def make_ambiguous_project(path):
@@ -379,12 +462,14 @@ class AgentCliTests(unittest.TestCase):
             "await scene_changed",
             "play_frame.png",
             "C:/",
+            "load_runtime_scene",
         ):
             self.assertIn(needle, play_guide)
         self.assertNotIn("capture original frame.png", play_guide)
         self.assertIn("# BEGIN probe.gd", self.text("guide", "run"))
-        self.assertIn("triple-quoted", self.text("guide", "eval"))
+        self.assertIn("load_runtime_scene", self.text("guide", "eval"))
         self.assertIn("export_presets.cfg", self.text("guide", "export"))
+        self.assertIn("load_runtime_scene", self.text("guide", "sdk"))
         self.assertEqual(
             self.text("guide", "sdk").rstrip(),
             (ROOT / "sdk" / "scenelark.gd").read_text(encoding="utf-8").rstrip(),
@@ -1117,6 +1202,127 @@ return {"scene": String(scene.name), "x": box.position.x, "label": scene.get_nod
 """,
         )
         self.assertEqual(reloaded["value"], {"scene": "Main", "x": 1.5, "label": "Score: 0"})
+
+    def test_runtime_shared_resources_match_native_and_playtest(self):
+        project = make_identity_project(self.root / "identity")
+        native = subprocess.run(
+            [self.godot, "--headless", "--path", str(project), "--quit-after", "3"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(native.returncode, 0, native.stderr)
+        self.assertIn("READY (1.0, 1.0)", native.stdout + native.stderr)
+
+        inspected, inspect_result = self.cli(
+            "inspect", project, "--runtime", "--node", "."
+        )
+        self.assertTrue(inspected["runtime"])
+        self.assertEqual(vector_numbers(inspected["properties"]["position"]), [1.0, 1.0])
+        self.assertIn("READY (1.0, 1.0)", inspect_result.stderr)
+
+        frame = self.root / "identity.png"
+        _, capture_result = self.cli("capture", project, frame)
+        self.assertTrue(frame.is_file())
+        self.assertIn("READY (1.0, 1.0)", capture_result.stderr)
+
+        runtime_eval, _ = self.cli(
+            "eval",
+            project,
+            input="""var err = change_scene_to_packed(sdk.load_runtime_scene("res://world.tscn"))
+if err != OK:
+    push_error(error_string(err))
+    return
+await scene_changed
+return [current_scene.position.x, current_scene.position.y]
+""",
+        )
+        self.assertEqual(runtime_eval["value"], [1.0, 1.0])
+        deep_eval, _ = self.cli(
+            "eval",
+            project,
+            input="""var err = change_scene_to_packed(sdk.load_scene("res://world.tscn"))
+if err != OK:
+    push_error(error_string(err))
+    return
+await scene_changed
+return [current_scene.position.x, current_scene.position.y]
+""",
+        )
+        self.assertEqual(deep_eval["value"], [1.0, 0.0])
+
+        demo = self.root / "demo"
+        demo.mkdir()
+        self.cli("run", demo, ROOT / "examples" / "create.gd")
+        add_shared_item_to_demo(demo)
+        direct_demo = subprocess.run(
+            [self.godot, "--headless", "--path", str(demo), "--quit-after", "3"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(direct_demo.returncode, 0, direct_demo.stderr)
+        self.assertIn("SHARED true", direct_demo.stdout + direct_demo.stderr)
+
+        out = self.root / "playtest-out"
+        played, played_result = self.cli(
+            "play", demo, ROOT / "examples" / "playtest.gd", "--", out, "right"
+        )
+        self.assertEqual(played["player_node"], "Main/Player")
+        self.assertIn("SHARED true", played_result.stderr)
+        self.assertNotIn("SHARED false", played_result.stderr)
+
+        guide_play = self.run_raw(["guide", "play"]).stdout
+        snippet = self.extract_heredoc(guide_play, "sclk eval game <<'GD'")
+        guided, guided_result = self.cli("eval", demo, input=snippet)
+        self.assertEqual(guided["value"]["x"], 160.0)
+        self.assertIn("SHARED true", guided_result.stderr)
+
+    def test_click_updates_input_polling_once_and_releases(self):
+        project = make_tick_project(self.root / "clickproj")
+        clicked, _ = self.cli(
+            "eval",
+            project,
+            "--render",
+            input="""var button := Button.new()
+button.position = Vector2(20, 20)
+button.size = Vector2(120, 60)
+button.text = "Probe"
+root.add_child(button)
+InputMap.add_action("probe")
+var action_event := InputEventMouseButton.new()
+action_event.button_index = MOUSE_BUTTON_LEFT
+InputMap.action_add_event("probe", action_event)
+var records := []
+var signals := []
+button.gui_input.connect(func(event):
+\tif event is InputEventMouseButton:
+\t\trecords.append([event.pressed, Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT), Input.is_action_pressed("probe")])
+)
+button.pressed.connect(func(): signals.append("pressed"))
+await process_frame
+await process_frame
+await sdk.click(self, Vector2(80, 50))
+await process_frame
+return {
+\t"records": records,
+\t"signals": signals,
+\t"after_pressed": Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT),
+\t"after_action": Input.is_action_pressed("probe"),
+}
+""",
+        )
+        self.assertEqual(
+            clicked["value"],
+            {
+                "records": [[True, True, True], [False, False, False]],
+                "signals": ["pressed"],
+                "after_pressed": False,
+                "after_action": False,
+            },
+        )
 
     def test_play_keyboard_mouse_ui_and_screenshot(self):
         project = make_world_project(self.root / "playproj")

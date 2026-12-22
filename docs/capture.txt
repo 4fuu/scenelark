@@ -6,7 +6,8 @@ absolute published path. If application/run/main_scene is not configured, the
 error lists found scenes and tells you to rerun with --scene. Linux needs
 xvfb-run, xauth, Mesa OpenGL and a TMPDIR without spaces; macOS and Windows need
 a graphical session, and Windows output paths may use a local drive such as
-C:/out/frame.png. Capture uses change_scene_to_packed and awaits scene_changed,
+C:/out/frame.png. Capture uses change_scene_to_packed with Godot's native cache
+semantics (shared resources match a direct game run) and awaits scene_changed,
 then runs --steps physics steps (default 5) and captures the root viewport after
 drawing. It is a single frame, not GUI automation; each capture restarts the
 scene. For input, waiting, assertions and a screenshot in one process use
