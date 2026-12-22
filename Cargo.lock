@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "sclk"
-version = "2026.1222.0"
+version = "2026.1222.1"
 dependencies = [
  "clap",
  "dunce",
