@@ -7,6 +7,11 @@ trap 'rm -rf -- "$work"' EXIT
 tar -xzf "$1" -C "$work"
 cp examples/{create,edit,playtest}.gd "$work"
 cd "$work"
+export XDG_CACHE_HOME="$work/cache"
+unset GODOT_BIN
+./sclk engine install
+PATH=/nonexistent ./sclk engine install
+PATH=/nonexistent ./sclk engine status
 mkdir game
 ./sclk run game create.gd
 ./sclk snapshot game backup

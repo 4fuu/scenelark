@@ -252,7 +252,12 @@ pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
         _ = sigterm.recv() => Outcome::Signal(libc::SIGTERM),
     };
 
-    kill_group(pgid);
+    let signalled = kill_group(pgid);
+    if cfg!(target_os = "macos") && signalled {
+        // Darwin can miss a descendant mid-spawn during the first group signal.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        kill_group(pgid);
+    }
     let (status, timed_out, signum) = match outcome {
         Outcome::Exited(status) => (Some(status), false, None),
         Outcome::Timeout => {
@@ -352,12 +357,8 @@ async fn send_chunk(sender: &SyncSender<Vec<u8>>, bytes: &[u8]) -> Result<(), Fa
     }
 }
 
-fn kill_group(pgid: i32) {
-    if pgid > 0 {
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
-    }
+fn kill_group(pgid: i32) -> bool {
+    pgid > 0 && unsafe { libc::kill(-pgid, libc::SIGKILL) == 0 }
 }
 
 fn join_failure(joined: Result<Result<(), Failure>, JoinError>) -> Option<Failure> {

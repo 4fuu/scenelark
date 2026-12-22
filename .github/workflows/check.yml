@@ -32,8 +32,8 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
       - run: cargo build --release --locked && target/release/sclk --version
-      - run: tar -czf sclk-macos.tar.gz -C target/release sclk
+      - run: tar -czf sclk-macos-arm64.tar.gz -C target/release sclk
       - uses: actions/upload-artifact@v4
         with:
-          name: sclk-macos
-          path: sclk-macos.tar.gz
+          name: sclk-macos-arm64
+          path: sclk-macos-arm64.tar.gz

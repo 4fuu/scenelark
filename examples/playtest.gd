@@ -70,6 +70,11 @@ func _playtest() -> Dictionary:
 	root.add_child(scene)
 	current_scene = scene
 	await process_frame
+	if OS.get_name() == "macOS":
+		# Window activation can briefly lose focus and release injected keys.
+		await create_timer(0.5).timeout
+		if not root.has_focus():
+			await root.focus_entered
 	var player := root.get_node_or_null(PLAYER_NODE_PATH) as Node2D
 	if player == null:
 		return _failure("missing Node2D player at " + PLAYER_NODE_PATH)
