@@ -8,6 +8,9 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     steps:
       - run: apt-get update -qq && apt-get install -y sudo ca-certificates git procps python3-pip
       - uses: actions/checkout@v4

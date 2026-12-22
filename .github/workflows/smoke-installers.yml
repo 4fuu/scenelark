@@ -59,7 +59,7 @@ jobs:
           $env:SCOOP = Join-Path $env:RUNNER_TEMP 'scoop'
           Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
           Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
-          & "$env:RUNNER_TEMP\install-scoop.ps1"
+          & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
           "SCOOP=$env:SCOOP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "$env:SCOOP\shims" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Scoop install

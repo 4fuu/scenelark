@@ -28,13 +28,14 @@ Use Python 3.11+ with timezone data, Git, and an authenticated GitHub CLI.
    `SHA256SUMS`, `sclk.rb`, and `sclk.json` from those exact files. It
    verifies the checksums and manifest JSON. It stops if `main` moved.
 3. It copies the generated `Formula/sclk.rb` and `bucket/sclk.json` into
-   `main`, commits them as `github-actions[bot]` when they changed, and pushes
-   the commit without force. The publish job needs `contents: write`; branch
-   protection must allow the workflow token to push to `main`.
-4. It tags `v<version>` on the metadata commit and pushes the tag, then
-   creates the GitHub release with the archives, `SHA256SUMS`, `sclk.rb`, and
-   `sclk.json`. It never overwrites or moves an existing tag or release and
-   never replaces published assets. Fix a bad release with a new revision.
+   `main`, commits them as `github-actions[bot]` when they changed, and tags
+   `v<version>` on the metadata commit. It pushes the metadata commit and tag
+   together with one non-force, atomic push. The publish job needs
+   `contents: write`; branch protection must allow the workflow token to push
+   to `main`.
+4. It creates the GitHub release with the archives, `SHA256SUMS`, `sclk.rb`,
+   and `sclk.json`. It never overwrites or moves an existing tag or release
+   and never replaces published assets. Fix a bad release with a new revision.
 5. After publication it runs the [installer smoke tests](../.github/workflows/smoke-installers.yml).
    They check out `main` and actually install the published version with the
    Linux script, the Homebrew tap formula, and the Scoop bucket manifest,
@@ -44,11 +45,11 @@ Use Python 3.11+ with timezone data, Git, and an authenticated GitHub CLI.
 
 The release workflow updates the tap and bucket automatically; do not edit
 `Formula/sclk.rb` or `bucket/sclk.json` by hand. Only the `.in` templates are
-tracked before the first release. If a run fails after pushing the metadata
-commit but before pushing the tag, dispatch a new run from `main` for the same
-version. If it fails after pushing the tag but before creating the release,
-remove that unpublished tag before retrying, or publish a new revision. Never
-move a tag that already has a release.
+tracked before the first release. If a run fails before the atomic push,
+dispatch a new run from `main` for the same version. If it fails after the
+atomic push but before creating the release, remove that unpublished tag
+before retrying, or publish a new revision. Never move a tag that already has
+a release.
 
 ## Local dry run (no publication)
 
