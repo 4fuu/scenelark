@@ -33,7 +33,7 @@ brew install 4fuu/scenelark/sclk
 
 The tap installs `Formula/sclk.rb` from `main`, which the release workflow
 updates to the published archive URL and hash. The formula keeps the license at
-`$(brew --prefix sclk)/libexec/LICENSE`.
+`$(brew --prefix sclk)/LICENSE`.
 
 ## Windows x64
 

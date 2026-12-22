@@ -10,8 +10,8 @@ class Sclk < Formula
   depends_on :macos
 
   def install
-    libexec.install "sclk", "LICENSE"
-    bin.install_symlink libexec/"sclk"
+    bin.install "sclk"
+    prefix.install "LICENSE"
   end
 
   test do
