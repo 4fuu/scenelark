@@ -53,7 +53,7 @@ jobs:
           brew tap 4fuu/scenelark "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           brew install 4fuu/scenelark/sclk
           python3 tests/smoke-install.py "$(brew --prefix)/bin/sclk" "$VERSION"
-          cmp LICENSE "$(brew --prefix sclk)/libexec/LICENSE"
+          cmp LICENSE "$(brew --prefix sclk)/LICENSE"
       - name: Install Scoop
         if: matrix.installer == 'scoop'
         shell: pwsh
