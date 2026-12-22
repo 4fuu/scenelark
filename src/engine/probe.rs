@@ -41,11 +41,11 @@ impl VersionCheck {
     }
 }
 
-pub(super) async fn version(editor: &Path) -> Result<VersionCheck, Failure> {
-    let temp = match tempfile::Builder::new()
-        .prefix("sclk-engine-probe-")
-        .tempdir()
-    {
+pub(super) async fn version(
+    editor: &Path,
+    project: Option<&Path>,
+) -> Result<VersionCheck, Failure> {
+    let temp = match probe_tempdir(project) {
         Ok(temp) => temp,
         Err(error) => {
             return Ok(VersionCheck::failed(format!(
@@ -80,6 +80,16 @@ pub(super) async fn version(editor: &Path) -> Result<VersionCheck, Failure> {
         Err(Failure::Error(message)) => Ok(VersionCheck::failed(format!(
             "Godot version probe failed: {message}"
         ))),
+    }
+}
+
+fn probe_tempdir(project: Option<&Path>) -> Result<tempfile::TempDir, String> {
+    match project {
+        Some(root) => crate::project::Project::scratch_for(root, "sclk-engine-probe-"),
+        None => tempfile::Builder::new()
+            .prefix("sclk-engine-probe-")
+            .tempdir()
+            .map_err(|error| error.to_string()),
     }
 }
 

@@ -31,7 +31,7 @@ pub async fn command(
 ) -> Result<Command, Failure> {
     let editor = select_for_run(offline, project).await?;
     let mut command = if render {
-        selected_command(crate::render::select(&editor, renderer).await)?
+        selected_command(crate::render::select(&editor, renderer, Some(project)).await)?
     } else {
         let mut command = Command::new(editor);
         command.arg("--headless");
@@ -42,7 +42,7 @@ pub async fn command(
 }
 
 pub async fn doctor(renderer: Renderer) -> Result<String, Failure> {
-    let lookup = lookup(true).await?;
+    let lookup = lookup(true, None).await?;
     let Lookup {
         outcome,
         cache_path,
@@ -172,7 +172,7 @@ pub async fn doctor(renderer: Renderer) -> Result<String, Failure> {
     let renderer_name = renderer_name(renderer);
     let renderer_value = if let Some(editor) = &editor {
         render_diagnostic(
-            crate::render::select(editor, renderer).await,
+            crate::render::select(editor, renderer, None).await,
             renderer,
             &mut failures,
             &mut next_steps,
@@ -292,7 +292,7 @@ enum Outcome {
     },
 }
 
-async fn lookup(probe_explicit: bool) -> Result<Lookup, Failure> {
+async fn lookup(probe_explicit: bool, project: Option<&Path>) -> Result<Lookup, Failure> {
     let explicit = explicit_bin();
     let (cache_path, cache_status, managed_result): (
         Option<PathBuf>,
@@ -316,7 +316,7 @@ async fn lookup(probe_explicit: bool) -> Result<Lookup, Failure> {
             },
             Ok(resolved) => {
                 if probe_explicit {
-                    let check = probe::version(&resolved).await?;
+                    let check = probe::version(&resolved, project).await?;
                     if check.compatible {
                         Outcome::Ready {
                             source: "godot_bin",
@@ -375,7 +375,7 @@ async fn lookup(probe_explicit: bool) -> Result<Lookup, Failure> {
                         error,
                     },
                     Ok(()) => {
-                        let check = probe::version(&found).await?;
+                        let check = probe::version(&found, project).await?;
                         let version = check.version;
                         if check.compatible {
                             Outcome::Ready {
@@ -407,7 +407,7 @@ async fn lookup(probe_explicit: bool) -> Result<Lookup, Failure> {
 }
 
 async fn select_for_run(offline: bool, project: &Path) -> Result<PathBuf, Failure> {
-    let reason = match lookup(false).await?.outcome {
+    let reason = match lookup(false, Some(project)).await?.outcome {
         Outcome::Ready { path, .. } => return Ok(path),
         Outcome::ExplicitMissing { error, .. }
         | Outcome::ExplicitIncompatible { error, .. }

@@ -102,12 +102,20 @@ impl Renderer {
 pub async fn select(
     editor: &Path,
     requested: Renderer,
+    project: Option<&Path>,
 ) -> Result<(Option<Command>, Value), Failure> {
     if matches!(requested, Renderer::Software) {
         #[cfg(target_os = "linux")]
         {
-            return select_linux_software(editor, requested, NativeProbe::default(), false, None)
-                .await;
+            return select_linux_software(
+                editor,
+                requested,
+                project,
+                NativeProbe::default(),
+                false,
+                None,
+            )
+            .await;
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -126,6 +134,7 @@ pub async fn select(
                 select_linux_software(
                     editor,
                     requested,
+                    project,
                     NativeProbe::default(),
                     true,
                     Some("no display available (DISPLAY and WAYLAND_DISPLAY are unset); using Xvfb with Mesa software OpenGL"),
@@ -135,7 +144,7 @@ pub async fn select(
             Renderer::Software => unreachable!(),
         };
     }
-    match probe(editor, PROBE_TIMEOUT, None).await {
+    match probe(editor, PROBE_TIMEOUT, None, project).await {
         Ok(report) => {
             let native = NativeProbe {
                 attempted: true,
@@ -236,6 +245,7 @@ pub async fn select(
                 select_linux_software(
                     editor,
                     requested,
+                    project,
                     native,
                     true,
                     Some(&format!(
@@ -259,6 +269,7 @@ pub async fn select(
 async fn select_linux_software(
     editor: &Path,
     requested: Renderer,
+    project: Option<&Path>,
     native: NativeProbe,
     fallback_used: bool,
     fallback_reason: Option<&str>,
@@ -273,7 +284,7 @@ async fn select_linux_software(
         }
         Err(other) => return Err(other),
     };
-    let report = match probe(editor, PROBE_TIMEOUT, Some(&xvfb)).await {
+    let report = match probe(editor, PROBE_TIMEOUT, Some(&xvfb), project).await {
         Ok(report) => report,
         Err(ProbeFailure::Interrupted(signum)) => return Err(Failure::Interrupted(signum)),
         Err(ProbeFailure::Failed(message)) => {
@@ -805,13 +816,21 @@ async fn probe(
     editor: &Path,
     timeout: Duration,
     software: Option<&Path>,
+    project: Option<&Path>,
 ) -> Result<ProbeReport, ProbeFailure> {
-    let temp = tempfile::Builder::new()
-        .prefix(PROBE_PREFIX)
-        .tempdir()
-        .map_err(|error| {
-            ProbeFailure::Failed(format!("cannot create render probe directory: {error}"))
-        })?;
+    let temp = match project {
+        Some(root) => {
+            crate::project::Project::scratch_for(root, PROBE_PREFIX).map_err(|error| {
+                ProbeFailure::Failed(format!("cannot create render probe directory: {error}"))
+            })?
+        }
+        None => tempfile::Builder::new()
+            .prefix(PROBE_PREFIX)
+            .tempdir()
+            .map_err(|error| {
+                ProbeFailure::Failed(format!("cannot create render probe directory: {error}"))
+            })?,
+    };
     let root = temp.path();
     let project = root.join("project");
     let home = root.join("home");
@@ -1513,7 +1532,7 @@ mod tests {
             ),
         );
         let started = std::time::Instant::now();
-        let result = probe(&editor, Duration::from_millis(250), None).await;
+        let result = probe(&editor, Duration::from_millis(250), None, None).await;
         assert!(started.elapsed() < Duration::from_secs(3));
         match result {
             Err(ProbeFailure::Failed(message)) => {
@@ -1551,7 +1570,7 @@ mod tests {
             ),
         );
         let editor = temp.path().join("godot-editor");
-        let result = probe(&editor, Duration::from_secs(5), Some(&xvfb)).await;
+        let result = probe(&editor, Duration::from_secs(5), Some(&xvfb), None).await;
         assert!(matches!(result, Err(ProbeFailure::Failed(_))));
         let text = std::fs::read_to_string(&dump).expect("xvfb dump");
         let lines: Vec<&str> = text.lines().collect();
@@ -1592,7 +1611,7 @@ mod tests {
                 dump.display()
             ),
         );
-        let result = probe(&editor, Duration::from_secs(5), None).await;
+        let result = probe(&editor, Duration::from_secs(5), None, None).await;
         assert!(matches!(result, Err(ProbeFailure::Failed(_))));
         let dump = std::fs::read_to_string(&dump).expect("env dump");
         let env: std::collections::HashMap<&str, &str> = dump
