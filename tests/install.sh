@@ -5,7 +5,9 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export SCLK_INSTALL_DIR="$work/local bin" PATH="$work:$PATH"
-version=$(target/release/sclk --version)
+tar -xOzf "$1" sclk > "$work/reference"
+chmod 755 "$work/reference"
+version=$("$work/reference" --version)
 export tag="v${version#sclk }" mirror="$work/release"
 mkdir "$mirror"
 asset="sclk-${tag#v}-x86_64-unknown-linux-gnu.tar.gz"
@@ -32,7 +34,7 @@ reject() {
         echo 'accepted a bad release' >&2
         exit 1
     fi
-    cmp target/release/sclk "$SCLK_INSTALL_DIR/sclk"
+    cmp "$work/reference" "$SCLK_INSTALL_DIR/sclk"
 }
 cp "$mirror/SHA256SUMS" "$work/original"
 cat "$work/original" >> "$mirror/SHA256SUMS"

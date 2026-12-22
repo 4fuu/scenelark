@@ -5,42 +5,51 @@ day always has two digits, and the first revision each day is `0`. For
 example September 1, 2026 starts at `2026.901.0`, then `2026.901.1`.
 Use Python 3.11+ with timezone data, Git, and an authenticated GitHub CLI.
 
+## Prepare and authorize
+
 1. Run `python3 scripts/release.py set-version 2026.901.0` with the actual
    release version. Review both Cargo files. Run `python3 scripts/release.py
    validate` to check the date and matching lockfile. Merge through normal
    review and wait for green CI on `main`. Do **not** create a tag yet.
 2. From `main`, run `gh workflow run release.yml --ref main`. This is a
-   **live publish**. The workflow validates the version, runs all three
-   [CI jobs](../.github/workflows/check.yml), then stages the same tested
-   archives without rebuilding. It stops if `main` moved or the tag exists.
-   Only the publish job needs `contents: write`. GitHub creates the tag
-   `v<version>` on the tested commit and publishes the release. No branch
-   is pushed.
-3. Check the automatic installer smoke jobs. To repeat them, run
-   `gh workflow run smoke-installers.yml --ref main -f version=2026.901.0`
-   with the released version. These run **after publication**, not as a
-   rollback mechanism. They install via the Linux script, install the
-   release formula in a runner-local Homebrew tap, and verify and extract
-   the ZIP specified by the Scoop manifest (not Scoop itself). All three
-   check version, help and a disposable `init`. Never move a published tag
-   or replace assets; fix a bad release with a new revision.
-4. Update the tap and bucket via a reviewed change to `main`. From the
-   repository root on Linux, download the **published** metadata, not the
-   output of a rebuild:
+   **live publish**. The workflow refuses to run from another ref and fails
+   if the version's tag or GitHub release already exists.
 
-   ```sh
-   version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-   assets=$(mktemp -d)
-   gh release download "v$version" -D "$assets"
-   (cd "$assets" && sha256sum -c SHA256SUMS)
-   cp "$assets/sclk.rb" Formula/sclk.rb
-   cp "$assets/sclk.json" bucket/sclk.json
-   ```
+## What the release workflow does
 
-   Review both URLs and hashes against `SHA256SUMS` and submit those two
-   files together. Only `.in` templates exist before the first release.
-   The [tap and bucket commands](installation.md) use the last merged
-   metadata, not necessarily the newest release.
+1. It validates the calendar version and confirms that `v<version>` is
+   unpublished, then runs the three [CI jobs](../.github/workflows/check.yml).
+   The Linux job tests and builds the release binary with `cargo-zigbuild`
+   0.21.5 (the newest release compatible with Rust 1.85) against glibc 2.27,
+   then checks the binary's maximum required glibc version with `readelf`.
+   The Windows job runs native `cargo test`, packages the executable, and
+   runs `tests/windows.ps1 -Binary <unpacked exe>` from the repository root.
+2. It downloads the tested archives from the same workflow run and stages
+   `SHA256SUMS`, `sclk.rb`, and `sclk.json` from those exact files. It
+   verifies the checksums and manifest JSON. It stops if `main` moved.
+3. It copies the generated `Formula/sclk.rb` and `bucket/sclk.json` into
+   `main`, commits them as `github-actions[bot]` when they changed, and tags
+   `v<version>` on the metadata commit. It pushes the metadata commit and tag
+   together with one non-force, atomic push. The publish job needs
+   `contents: write`; branch protection must allow the workflow token to push
+   to `main`.
+4. It creates the GitHub release with the archives, `SHA256SUMS`, `sclk.rb`,
+   and `sclk.json`. It never overwrites or moves an existing tag or release
+   and never replaces published assets. Fix a bad release with a new revision.
+5. After publication it runs the [installer smoke tests](../.github/workflows/smoke-installers.yml).
+   They check out `main` and actually install the published version with the
+   Linux script, the Homebrew tap formula, and the Scoop bucket manifest,
+   then verify version, help, and a disposable `init`. To repeat them, run
+   `gh workflow run smoke-installers.yml --ref main -f version=2026.901.0`.
+   These run **after publication**, not as a rollback mechanism.
+
+The release workflow updates the tap and bucket automatically; do not edit
+`Formula/sclk.rb` or `bucket/sclk.json` by hand. Only the `.in` templates are
+tracked before the first release. If a run fails before the atomic push,
+dispatch a new run from `main` for the same version. If it fails after the
+atomic push but before creating the release, remove that unpublished tag
+before retrying, or publish a new revision. Never move a tag that already has
+a release.
 
 ## Local dry run (no publication)
 
