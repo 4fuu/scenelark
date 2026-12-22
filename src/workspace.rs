@@ -59,14 +59,27 @@ pub fn duplicate(source: &Path, destination: &Path) -> Result<String, Failure> {
     Ok(json!({"ok": true, "output": path}).to_string())
 }
 
-#[cfg(windows)]
-pub async fn export(_: &Path, _: &str, _: &Path) -> Result<String, Failure> {
-    Err(Failure::Error("export is only supported on Linux".into()))
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub async fn export(
+    _source: &Path,
+    _preset: &str,
+    _destination: &Path,
+    _offline: bool,
+) -> Result<String, Failure> {
+    Err(Failure::Error(
+        "export is only supported on Linux x86-64".into(),
+    ))
 }
 
-#[cfg(unix)]
-pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<String, Failure> {
-    use crate::{engine, supervisor};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub async fn export(
+    source: &Path,
+    preset: &str,
+    destination: &Path,
+    offline: bool,
+) -> Result<String, Failure> {
+    use crate::render::Renderer;
+    use crate::{engine, installer, supervisor};
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
@@ -79,9 +92,6 @@ pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<S
         return Err(Failure::Error("invalid export preset name".into()));
     }
     let game = open_game(source)?;
-    if !game.root.join("export_presets.cfg").is_file() {
-        return Err(Failure::Error("missing export_presets.cfg".into()));
-    }
     let cancel = Cancellation::listen()?;
     let output = Output::new(&game.root, destination)?;
     let scratch = game.scratch()?;
@@ -90,17 +100,50 @@ pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<S
     fs::create_dir(&copy)?;
     fs::create_dir(&build)?;
     copy_project(&game.root, &copy, &cancel)?;
-    let mut cmd = engine::command(false)?;
+    let presets = match fs::read_to_string(copy.join("export_presets.cfg")) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(Failure::Error("missing export_presets.cfg".into()))
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let preset_config = find_preset(&presets, preset).ok_or_else(|| {
+        Failure::Error(format!(
+            "missing export preset in export_presets.cfg: {preset}"
+        ))
+    })?;
+    if preset_config.platform.as_deref() != Some("Linux") {
+        return Err(Failure::Error(format!(
+            "export preset {preset} is not a Linux preset"
+        )));
+    }
+    if let Some(architecture) = preset_config.architecture.as_deref() {
+        if !architecture.is_empty() && architecture != "x86_64" {
+            return Err(Failure::Error(format!(
+                "export preset {preset} architecture is not x86_64: {architecture}"
+            )));
+        }
+    }
+    let custom_template =
+        match preset_config
+            .custom_release
+            .as_deref()
+            .filter(|path| !path.is_empty())
+        {
+            Some(path) => Some(resolve_custom_template(&copy, path).ok_or_else(|| {
+                Failure::Error(format!("custom export template not found: {path}"))
+            })?),
+            None => None,
+        };
+    let template = match custom_template {
+        Some(_) => None,
+        None => Some(installer::template(offline, &game.root)?),
+    };
+    let mut cmd = engine::command(false, Renderer::Auto, offline, &game.root).await?;
     let data = scratch.path().join("data");
-    let templates = Path::new("godot/export_templates/4.8.stable/linux_release.x86_64");
-    let user_data = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
-    if let Some(template) = user_data
-        .map(|dir| dir.join(templates))
-        .filter(|p| p.is_file())
-    {
+    fs::create_dir_all(&data)?;
+    if let Some(template) = template {
+        let templates = Path::new("godot/export_templates/4.8.stable/linux_release.x86_64");
         let target = data.join(templates);
         fs::create_dir_all(target.parent().unwrap())?;
         std::os::unix::fs::symlink(template.canonicalize()?, target)?;
@@ -137,4 +180,209 @@ pub async fn export(source: &Path, preset: &str, destination: &Path) -> Result<S
         json!({"ok": true, "executable": path.join("game.x86_64"), "pck": path.join("game.pck")})
             .to_string(),
     )
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[derive(Default)]
+struct PresetSection {
+    id: String,
+    options: bool,
+    fields: Vec<(String, String)>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl PresetSection {
+    fn field(&self, key: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+struct ExportPreset {
+    platform: Option<String>,
+    architecture: Option<String>,
+    custom_release: Option<String>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn find_preset(contents: &str, preset: &str) -> Option<ExportPreset> {
+    let mut sections: Vec<PresetSection> = Vec::new();
+    let mut active: Option<usize> = None;
+    for raw in contents.lines() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            active = None;
+            if let Some((id, options)) = parse_section_header(line) {
+                sections.push(PresetSection {
+                    id: id.to_string(),
+                    options,
+                    fields: Vec::new(),
+                });
+                active = Some(sections.len() - 1);
+            }
+            continue;
+        }
+        let Some(index) = active else {
+            continue;
+        };
+        let Some((key, value)) = parse_assignment(line) else {
+            continue;
+        };
+        sections[index].fields.push((key, value));
+    }
+    let base = sections
+        .iter()
+        .find(|section| !section.options && section.field("name") == Some(preset))?;
+    let options = sections
+        .iter()
+        .find(|section| section.options && section.id == base.id);
+    Some(ExportPreset {
+        platform: base.field("platform").map(str::to_string),
+        architecture: options
+            .and_then(|section| section.field("binary_format/architecture"))
+            .map(str::to_string),
+        custom_release: options
+            .and_then(|section| section.field("custom_template/release"))
+            .map(str::to_string),
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn parse_section_header(line: &str) -> Option<(&str, bool)> {
+    let inner = line.strip_prefix('[')?.split_once(']')?.0.trim();
+    let rest = inner.strip_prefix("preset.")?;
+    if let Some(id) = rest.strip_suffix(".options") {
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+            return Some((id, true));
+        }
+    } else if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+        return Some((rest, false));
+    }
+    None
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn strip_comment(line: &str) -> &str {
+    let mut quote = false;
+    let mut escape = false;
+    for (index, character) in line.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if quote {
+            if character == '\\' {
+                escape = true;
+            } else if character == '"' {
+                quote = false;
+            }
+        } else if character == '"' {
+            quote = true;
+        } else if character == ';' || character == '#' {
+            return &line[..index];
+        }
+    }
+    line
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn parse_assignment(line: &str) -> Option<(String, String)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim().to_string(), parse_value(value.trim())))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn parse_value(value: &str) -> String {
+    let Some(quoted) = value.strip_prefix('"') else {
+        return value.to_string();
+    };
+    let mut parsed = String::new();
+    let mut escape = false;
+    for character in quoted.chars() {
+        if escape {
+            match character {
+                'n' => parsed.push('\n'),
+                'r' => parsed.push('\r'),
+                't' => parsed.push('\t'),
+                'b' => parsed.push('\u{0008}'),
+                'f' => parsed.push('\u{000C}'),
+                other => parsed.push(other),
+            }
+            escape = false;
+        } else if character == '\\' {
+            escape = true;
+        } else if character == '"' {
+            break;
+        } else {
+            parsed.push(character);
+        }
+    }
+    parsed
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn resolve_custom_template(project_root: &Path, value: &str) -> Option<std::path::PathBuf> {
+    if let Some(relative) = value.strip_prefix("res://") {
+        let path = project_root.join(relative);
+        return path.is_file().then_some(path);
+    }
+    let path = std::path::PathBuf::from(value);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        project_root.join(path)
+    };
+    path.is_file().then_some(path)
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_parser_handles_quoted_semicolons_comments_and_escapes() {
+        let contents = r#"
+; leading comment
+[preset.0] ; release preset
+name="Linux; Desktop" ; release preset
+platform="Linux" ; native
+
+[preset.0.options] ; native options
+binary_format/architecture="x86_64" ; native
+custom_template/release="/tmp/Linux \"Desktop\"; template" ; escaped quotes and semicolon
+"#;
+        let preset = find_preset(contents, "Linux; Desktop").unwrap();
+        assert_eq!(preset.platform.as_deref(), Some("Linux"));
+        assert_eq!(preset.architecture.as_deref(), Some("x86_64"));
+        assert_eq!(
+            preset.custom_release.as_deref(),
+            Some(r#"/tmp/Linux "Desktop"; template"#)
+        );
+        assert!(find_preset(contents, "Linux").is_none());
+    }
+
+    #[test]
+    fn preset_parser_handles_unquoted_values_and_escaped_backslashes() {
+        let contents = r#"[preset.0]
+name="Linux\\Desktop"
+platform=Linux
+[preset.0.options]
+binary_format/architecture=arm64
+custom_template/release="C:\\templates\\linux.x86_64"
+"#;
+        let preset = find_preset(contents, r"Linux\Desktop").unwrap();
+        assert_eq!(preset.platform.as_deref(), Some("Linux"));
+        assert_eq!(preset.architecture.as_deref(), Some("arm64"));
+        assert_eq!(
+            preset.custom_release.as_deref(),
+            Some(r"C:\templates\linux.x86_64")
+        );
+    }
 }

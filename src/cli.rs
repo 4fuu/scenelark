@@ -6,6 +6,8 @@ use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 
+use crate::render::Renderer;
+
 const DEFAULT_TIMEOUT: &str = "60";
 const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 
@@ -19,8 +21,17 @@ const MAX_TIMEOUT_SECONDS: u64 = 86_400;
     color = clap::ColorChoice::Never
 )]
 struct Cli {
+    /// Disable all network downloads by sclk (also via SCLK_OFFLINE=1)
+    #[arg(long, global = true)]
+    offline: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug)]
+pub struct Invocation {
+    pub command: Command,
+    pub offline: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -96,6 +107,9 @@ pub enum Command {
         /// Physics steps before capture (default: 5)
         #[arg(long, default_value_t = 5)]
         steps: u32,
+        /// Rendering mode: auto, gpu or software (default: auto)
+        #[arg(long, value_enum, value_name = "MODE", overrides_with = "renderer")]
+        renderer: Option<Renderer>,
     },
     /// Run a GDScript function body; return a JSON-compatible value (see sclk guide eval)
     #[command(after_help = include_str!("../docs/eval.txt"))]
@@ -104,9 +118,12 @@ pub enum Command {
         project: PathBuf,
         /// GDScript body, or omit to read from stdin
         code: Option<String>,
-        /// Enable rendering for GPU resources
+        /// Enable rendering for GPU resources (uses the automatic renderer)
         #[arg(long)]
         render: bool,
+        /// Rendering mode: auto, gpu or software; specifying it enables rendering
+        #[arg(long, value_enum, value_name = "MODE", overrides_with = "renderer")]
+        renderer: Option<Renderer>,
         /// Timeout in seconds (default 60, max 86400)
         #[arg(long, default_value = DEFAULT_TIMEOUT, value_parser = parse_timeout)]
         timeout: Duration,
@@ -114,6 +131,12 @@ pub enum Command {
     /// Inspect the selected editor or install the pinned editor
     #[command(subcommand)]
     Engine(Engine),
+    /// Diagnose the engine, rendering and cache without installing or downloading
+    Doctor {
+        /// Rendering mode to diagnose: auto, gpu or software (default: auto)
+        #[arg(long, value_enum, value_name = "MODE", overrides_with = "renderer")]
+        renderer: Option<Renderer>,
+    },
     /// Create a standard project in a new or empty directory
     #[command(
         after_help = "Writes project.godot only; it does not create a main scene.\nAdd scenes and scripts, or use sclk example create for a complete game."
@@ -139,7 +162,7 @@ pub enum Command {
         /// New destination directory; never overwritten
         destination: PathBuf,
     },
-    /// Export a disposable copy using a Linux x86-64 preset
+    /// Export a disposable copy using a Linux x86-64 preset, fetching the template on demand
     #[command(after_help = include_str!("../docs/export.txt"))]
     Export {
         /// Godot project directory
@@ -183,9 +206,9 @@ pub enum Example {
 
 #[derive(Debug, Subcommand)]
 pub enum Engine {
-    /// Show the editor path selected for runs without downloading anything
+    /// Locate the selected editor path without launching, verifying or downloading it
     Status,
-    /// Download and verify Godot 4.8 for Linux x86-64
+    /// Download and verify the pinned Godot 4.8 editor for this platform (with --offline, use the cache only)
     Install,
 }
 
@@ -207,9 +230,12 @@ pub struct Run {
     /// External GDScript entry point outside the project
     #[arg(value_name = "EXTERNAL.gd", value_parser = path_value())]
     pub entry: PathBuf,
-    /// Enable rendering (Xvfb with Mesa software OpenGL on Linux)
+    /// Enable rendering (uses the automatic renderer)
     #[arg(long, overrides_with = "render")]
     pub render: bool,
+    /// Rendering mode: auto, gpu or software; specifying it enables rendering
+    #[arg(long, value_enum, value_name = "MODE", overrides_with = "renderer")]
+    pub renderer: Option<Renderer>,
     /// Timeout in seconds (default 60, max 86400)
     #[arg(
         long,
@@ -225,11 +251,12 @@ pub struct Run {
     pub args: Vec<OsString>,
 }
 
-pub fn parse() -> Result<Command, String> {
-    parse_from(std::env::args_os())
+pub fn parse() -> Result<Invocation, String> {
+    let env_offline = std::env::var_os("SCLK_OFFLINE").is_some_and(|value| value == "1");
+    parse_from(std::env::args_os(), env_offline)
 }
 
-fn parse_from<I, T>(iter: I) -> Result<Command, String>
+fn parse_from<I, T>(iter: I, env_offline: bool) -> Result<Invocation, String>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
@@ -242,7 +269,10 @@ where
         },
     };
 
-    Ok(cli.command)
+    Ok(Invocation {
+        command: cli.command,
+        offline: cli.offline || env_offline,
+    })
 }
 
 fn parse_timeout(value: &str) -> Result<Duration, String> {
@@ -266,10 +296,14 @@ fn parse_timeout(value: &str) -> Result<Duration, String> {
 mod tests {
     use super::*;
 
-    fn parse_args(args: &[&str]) -> Result<Command, String> {
+    fn parse_invocation(args: &[&str], env_offline: bool) -> Result<Invocation, String> {
         let mut argv = vec!["sclk"];
         argv.extend_from_slice(args);
-        parse_from(argv)
+        parse_from(argv, env_offline)
+    }
+
+    fn parse_args(args: &[&str]) -> Result<Command, String> {
+        parse_invocation(args, false).map(|invocation| invocation.command)
     }
 
     fn run_from(command: Command) -> Run {
@@ -285,6 +319,7 @@ mod tests {
         assert_eq!(run.project, PathBuf::from("project"));
         assert_eq!(run.entry, PathBuf::from("script.gd"));
         assert!(!run.render);
+        assert!(run.renderer.is_none());
         assert_eq!(run.timeout, Duration::from_secs(60));
         assert!(run.args.is_empty());
     }
@@ -297,11 +332,16 @@ mod tests {
                 "proj %20 dir",
                 "a b.gd",
                 "--render",
+                "--renderer",
+                "software",
                 "--timeout",
                 "2.5",
                 "--",
                 "alpha",
                 "--render",
+                "--offline",
+                "--renderer",
+                "gpu",
                 "",
                 "x y",
             ])
@@ -310,16 +350,85 @@ mod tests {
         assert_eq!(run.project, PathBuf::from("proj %20 dir"));
         assert_eq!(run.entry, PathBuf::from("a b.gd"));
         assert!(run.render);
+        assert!(matches!(run.renderer, Some(Renderer::Software)));
         assert_eq!(run.timeout, Duration::from_millis(2500));
         assert_eq!(
             run.args,
             vec![
                 OsString::from("alpha"),
                 OsString::from("--render"),
+                OsString::from("--offline"),
+                OsString::from("--renderer"),
+                OsString::from("gpu"),
                 OsString::from(""),
                 OsString::from("x y"),
             ]
         );
+    }
+
+    #[test]
+    fn parses_offline_in_any_position_and_from_env() {
+        for args in [
+            &["--offline", "run", "p", "e"][..],
+            &["run", "--offline", "p", "e"][..],
+            &["run", "p", "e", "--offline"][..],
+            &["engine", "install", "--offline"][..],
+            &["engine", "--offline", "install"][..],
+            &["doctor", "--offline"][..],
+        ] {
+            let invocation = parse_invocation(args, false).unwrap();
+            assert!(invocation.offline, "{args:?}");
+        }
+        let invocation = parse_invocation(&["run", "p", "e"], true).unwrap();
+        assert!(invocation.offline);
+        let invocation = parse_invocation(&["run", "p", "e", "--", "--offline"], false).unwrap();
+        assert!(!invocation.offline);
+        assert_eq!(
+            run_from(invocation.command).args,
+            vec![OsString::from("--offline")]
+        );
+    }
+
+    #[test]
+    fn parses_renderer_only_on_rendering_commands() {
+        for args in [
+            &["run", "p", "e", "--renderer", "software"][..],
+            &["play", "p", "e", "--renderer", "gpu"][..],
+            &["eval", "p", "code", "--renderer", "auto"][..],
+            &["capture", "p", "out.png", "--renderer", "software"][..],
+            &["doctor", "--renderer", "gpu"][..],
+        ] {
+            parse_args(args).unwrap();
+        }
+        for args in [
+            &["init", "p", "--renderer", "gpu"][..],
+            &["engine", "status", "--renderer", "gpu"][..],
+            &[
+                "export",
+                "p",
+                "--preset",
+                "Linux",
+                "--output",
+                "out",
+                "--renderer",
+                "gpu",
+            ][..],
+        ] {
+            assert!(parse_args(args).is_err(), "{args:?}");
+        }
+        let run = run_from(
+            parse_args(&[
+                "run",
+                "p",
+                "e",
+                "--renderer",
+                "gpu",
+                "--renderer",
+                "software",
+            ])
+            .unwrap(),
+        );
+        assert!(matches!(run.renderer, Some(Renderer::Software)));
     }
 
     #[test]

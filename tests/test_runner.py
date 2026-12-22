@@ -284,7 +284,19 @@ class RunnerContractTests(unittest.TestCase):
             ),
         )
         first = self.run_sclk(
-            ["run", str(self.project), str(script), "--", "alpha", "--render", "", "x y"]
+            [
+                "run",
+                str(self.project),
+                str(script),
+                "--",
+                "alpha",
+                "--render",
+                "--offline",
+                "--renderer",
+                "gpu",
+                "",
+                "x y",
+            ]
         )
         second = self.run_sclk(["run", str(self.project), str(script)])
         third = self.run_sclk(
@@ -296,7 +308,9 @@ class RunnerContractTests(unittest.TestCase):
         project_real = os.path.realpath(self.project)
         self.assertIs(a["existed"], False)
         self.assertIs(b["existed"], False)
-        self.assertEqual(a["args"], ["alpha", "--render", "", "x y"])
+        self.assertEqual(
+            a["args"], ["alpha", "--render", "--offline", "--renderer", "gpu", "", "x y"]
+        )
         self.assertEqual(b["args"], [])
         self.assertTrue(os.path.isabs(a["path"]))
         self.assertNotEqual(a["path"], b["path"])
@@ -324,7 +338,9 @@ class RunnerContractTests(unittest.TestCase):
                 '\t\t"size": [image.get_width(), image.get_height()],\n'
             ),
         )
-        proc = self.run_sclk(["run", str(self.project), str(script), "--render"])
+        proc = self.run_sclk(
+            ["run", str(self.project), str(script), "--renderer", "software"]
+        )
         payload = self.assert_success(proc)
         self.assertTrue(payload["display"])
         self.assertEqual(payload["driver"], "opengl3")
@@ -683,7 +699,8 @@ class RunnerContractTests(unittest.TestCase):
         (bin_dir / "python3").symlink_to(sys.executable)
         (bin_dir / "godot").symlink_to(self.godot)
         proc = self.run_sclk(
-            ["run", str(self.project), str(script), "--render"], env={"PATH": str(bin_dir)}
+            ["run", str(self.project), str(script), "--renderer", "software"],
+            env={"PATH": str(bin_dir)},
         )
         self.assert_failure(proc, contains="xvfb-run")
         self.assertFalse(marker.exists())
@@ -692,7 +709,8 @@ class RunnerContractTests(unittest.TestCase):
         fake_xvfb.write_text("#!/bin/sh\necho 'xvfb exploded' >&2\nexit 7\n", encoding="utf-8")
         fake_xvfb.chmod(0o755)
         proc = self.run_sclk(
-            ["run", str(self.project), str(script), "--render"], env={"PATH": str(bin_dir)}
+            ["run", str(self.project), str(script), "--renderer", "software"],
+            env={"PATH": str(bin_dir)},
         )
         self.assert_failure(proc)
         self.assertFalse(marker.exists())
@@ -734,7 +752,15 @@ class RunnerContractTests(unittest.TestCase):
         )
         started = time.monotonic()
         child = self.popen_sclk(
-            ["run", str(self.project), str(script), "--render", "--timeout", "2"]
+            [
+                "run",
+                str(self.project),
+                str(script),
+                "--renderer",
+                "software",
+                "--timeout",
+                "2",
+            ]
         )
         try:
             self.assertTrue(
@@ -835,6 +861,8 @@ class RunnerContractTests(unittest.TestCase):
             ["run", str(self.project), str(script), "--timeout", "-1"],
             ["run", str(self.project), str(script), "--timeout", "abc"],
             ["run", str(self.project), str(script), "--timeout", "1e30"],
+            ["run", str(self.project), str(script), "--renderer", "bogus"],
+            ["init", str(self.project), "--renderer", "auto"],
         ]
         for args in cases:
             with self.subTest(args=args):
