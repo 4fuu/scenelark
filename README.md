@@ -7,9 +7,9 @@
 
 Scenelark lets coding agents inspect, edit and playtest standard Godot 4.8 projects from the terminal.
 
-**Start with `sclk --help`.** It prints the complete offline workflow. `sclk guide` adds focused recipes for api, inspect, capture, import, eval, run, edit, play, export and sdk, and `sclk example` prints complete external GDScript. Commands that run a project start a fresh official Godot 4.8 editor process and report one JSON object; missing-scene failures and truncation hints name the next step. Discovery commands avoid starting the main scene, but project settings, autoloads and script initialization can still run, so snapshot first. The game needs no plugin, SDK or running service.
+Start with `sclk --help`; `sclk guide` and `sclk example` provide focused recipes and complete scripts offline.
 
-**Use trusted projects and scripts only.** Scenelark has no sandbox or rollback; scripts and autoloads run with your permissions, and failed edits persist. Snapshot first and keep other writers out.
+Use trusted projects and scripts only. Take a snapshot first and keep other writers out; failed edits persist.
 
 ## Install
 
@@ -87,8 +87,8 @@ With right input the player moves from x=100 to x=160; idle stays at x=100. Comp
 ## Boundaries
 
 - **Linux x86-64 is the tested game workflow.** macOS and Windows builds are packaged; rendering there needs a graphical session. `engine install` and `export` are Linux x86-64 only.
-- **Saved state is not runtime state.** `inspect` defaults to off-tree saved state, where constructors, `_init`, property getters, autoloads and script static initialization can still run; `--runtime` loads the scene and observes state after `_ready`. `api` reports ClassDB metadata unless `--project`, and ClassDB is not a runtime availability guarantee; `--project` does not start the main scene but still loads project settings, autoloads and script initialization, so snapshot first. Use `eval` or a script to verify runtime behavior.
-- **Writes are explicit.** Check script errors and verify in a fresh command. `snapshot` and `restore` never overwrite an existing directory, and export success does not prove the game starts.
+- **Default `inspect` is saved state, not runtime state.** `--runtime` observes after `_ready`; `api` reports ClassDB metadata unless `--project`. See the [command guide](docs/usage.md) for side effects and limits.
+- **Writes are explicit.** Check script errors and verify in a fresh command; `restore` never overwrites, and export success does not prove the game starts.
 
 ## Documentation
 

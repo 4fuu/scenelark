@@ -1,6 +1,6 @@
 # Running Scenelark
 
-Scenelark is self-guiding for agents: `--help`, guide topics and example scripts are built into the binary, missing-scene failures and truncation hints name the next step, and discovery avoids starting the main scene. Project settings, autoloads and script initialization can still run during discovery or inspection, so snapshot first and keep other writers out. Result commands print one JSON object on stdout and forward Godot logs to stderr; help, version, guide and example print text. Treat exit 0 with `"ok":true` as success. On failure, read `error` and stderr, then inspect the disk before retrying. Writes are not rolled back.
+Scenelark is self-guiding for agents: `--help`, guide topics and example scripts are built into the binary, and missing-scene failures and truncation hints name the next step. Default `inspect` loads a saved scene off-tree without starting it; `inspect --runtime` starts the scene, and `api --project` loads project settings, autoloads and scripts even though it does not start the main scene. Snapshot first and keep other writers out. Result commands print one JSON object on stdout and forward Godot logs to stderr; help, version, guide and example print text. Treat exit 0 with `"ok":true` as success. On failure, read `error` and stderr, then inspect the disk before retrying. Writes are not rolled back.
 
 ## Get guidance from the binary
 
