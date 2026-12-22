@@ -1,12 +1,12 @@
 {
-    "version": "2026.1222.0",
+    "version": "2026.1222.1",
     "description": "Run external GDScript against standard Godot projects",
     "homepage": "https://github.com/4fuu/scenelark",
     "license": "LicenseRef-MITNC-1.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/4fuu/scenelark/releases/download/v2026.1222.0/sclk-2026.1222.0-x86_64-pc-windows-msvc.zip",
-            "hash": "b1d85da4d4673695fa98d58eea60570c609be5085ba1e540b37bf7a04d2ce8d6"
+            "url": "https://github.com/4fuu/scenelark/releases/download/v2026.1222.1/sclk-2026.1222.1-x86_64-pc-windows-msvc.zip",
+            "hash": "3b4fb5e76a7f1d429f7aefdf025049df9fc2b6ec75e9f9321ffa59216fc834cc"
         }
     },
     "bin": "sclk.exe"
