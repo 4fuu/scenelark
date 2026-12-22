@@ -4,6 +4,7 @@ version = "2026.1222.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Run external GDScript against standard Godot projects"
+license-file = "LICENSE"
 publish = false
 
 [dependencies]

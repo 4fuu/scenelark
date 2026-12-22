@@ -47,7 +47,7 @@ scoop bucket add scenelark https://github.com/4fuu/scenelark
 scoop install scenelark/sclk
 ```
 
-Each archive contains only `sclk`, not Godot. See [installation](docs/installation.md) for verification and version pinning, and [releasing sclk](docs/release.md) for the release flow.
+Each archive contains `sclk` and `LICENSE`, not Godot. See [installation](docs/installation.md) for verification and version pinning, and [releasing sclk](docs/release.md) for the release flow.
 
 ## Try it offline
 
@@ -96,3 +96,7 @@ With right input the player moves from x=100 to x=160; idle stays at x=100. Comp
 - [Architecture](docs/architecture.md): process ownership, isolation, the agent-facing CLI, SDK boundaries, packaging and verification.
 - [Installation](docs/installation.md): source build, release installers, version pinning and engine setup.
 - [Releasing sclk](docs/release.md): calendar versions, CI packaging, release publication and package metadata updates.
+
+## License
+
+Scenelark is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), SPDX identifier `LicenseRef-MITNC-1.0`. This is a modified MIT license with the NO CLAUDE exclusion in Section 2, not the standard MIT license.

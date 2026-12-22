@@ -2,7 +2,7 @@
     "version": "$version",
     "description": "Run external GDScript against standard Godot projects",
     "homepage": "https://github.com/4fuu/scenelark",
-    "license": "Unknown",
+    "license": "LicenseRef-MITNC-1.0",
     "architecture": {
         "64bit": {
             "url": "$windows_url",

@@ -65,9 +65,10 @@ python3 scripts/release.py stage "$work/artifacts" "$work/release"
 (cd "$work/release" && sha256sum -c SHA256SUMS)
 ```
 
-Staging computes SHA-256 from each actual archive and renders `sclk.rb`
-and `sclk.json`. The archives contain only `sclk` (Unix) or `sclk.exe`
-(Windows): `sclk-<version>-x86_64-unknown-linux-gnu.tar.gz`,
+Staging verifies each archive contains `LICENSE` and the binary, computes
+SHA-256, and renders `sclk.rb` and `sclk.json`. The archives contain `sclk`
+(Unix) or `sclk.exe` (Windows) plus `LICENSE`:
+`sclk-<version>-x86_64-unknown-linux-gnu.tar.gz`,
 `sclk-<version>-aarch64-apple-darwin.tar.gz` and
 `sclk-<version>-x86_64-pc-windows-msvc.zip`.
 
@@ -75,6 +76,8 @@ To test only the Linux installer offline after `cargo build --release --locked`:
 
 ```sh
 work=$(mktemp -d)
-tar -czf "$work/linux.tar.gz" -C target/release sclk
+mkdir "$work/package"
+cp target/release/sclk LICENSE "$work/package/"
+tar -czf "$work/linux.tar.gz" -C "$work/package" sclk LICENSE
 bash tests/install.sh "$work/linux.tar.gz"
 ```

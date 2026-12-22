@@ -1,6 +1,7 @@
 class Sclk < Formula
   desc "Run external GDScript against standard Godot projects"
   homepage "https://github.com/4fuu/scenelark"
+  license "LicenseRef-MITNC-1.0"
   url "$macos_url"
   version "$version"
   sha256 "$macos_hash"
@@ -9,7 +10,8 @@ class Sclk < Formula
   depends_on :macos
 
   def install
-    bin.install "sclk"
+    libexec.install "sclk", "LICENSE"
+    bin.install_symlink libexec/"sclk"
   end
 
   test do
