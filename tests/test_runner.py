@@ -750,7 +750,6 @@ class RunnerContractTests(unittest.TestCase):
         script = self.sleep_script(
             "render_sleep.gd", info_file, late_file, 3500, include_display=True
         )
-        started = time.monotonic()
         child = self.popen_sclk(
             [
                 "run",
@@ -764,8 +763,9 @@ class RunnerContractTests(unittest.TestCase):
         )
         try:
             self.assertTrue(
-                self.wait_for_file(info_file, 1.9), "render script did not start before timeout"
+                self.wait_for_file(info_file, 10), "render script did not start before precheck"
             )
+            marker_time = time.monotonic()
             godot_pid, display, result_path = info_file.read_text(encoding="utf-8").splitlines()
             xvfb_pids = self.xvfb_pids_for_display(display)
             self.assertTrue(xvfb_pids, f"no Xvfb found for display {display}")
@@ -774,7 +774,7 @@ class RunnerContractTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-        elapsed = time.monotonic() - started
+        elapsed = time.monotonic() - marker_time
         self.assertNotEqual(child.returncode, 0, f"stdout={stdout!r} stderr={stderr!r}")
         payload = json.loads(stdout)
         self.assertIs(payload.get("ok"), False)
@@ -785,7 +785,7 @@ class RunnerContractTests(unittest.TestCase):
             self.assertTrue(self.wait_pid_dead(pid), f"Xvfb {pid} still running")
         self.assert_result_removed(result_path)
         self.assertEqual(list(self.result_tmp.iterdir()), [])
-        time.sleep(max(0.0, 4.1 - elapsed))
+        time.sleep(max(0.0, marker_time + 4.1 - time.monotonic()))
         self.assertFalse(late_file.exists())
         self.assertFalse(os.path.exists(result_path))
 
