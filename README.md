@@ -21,7 +21,7 @@ export PATH="$PWD/target/release:$PATH"
 sclk --help
 ```
 
-Requires Rust 1.85 or newer. On first use, `sclk` uses a nonempty `GODOT_BIN`, a verified managed cache, or a compatible [Godot 4.8 stable editor](https://github.com/godotengine/godot/releases/tag/4.8-stable) on `PATH`; if none is available, it downloads and verifies the official editor for Linux x86-64, macOS arm64 or Windows x86-64. `sclk doctor` verifies the version and reads a frame without downloading, `sclk engine status` only locates, and `sclk engine install` installs explicitly. `--offline` or `SCLK_OFFLINE=1` forbids downloads by `sclk` only. `cargo install --locked --path .` also works. See [installation](docs/installation.md) for cache roots and download tools.
+Requires Rust 1.85 or newer. On first use, `sclk` uses a nonempty `GODOT_BIN`, a verified managed cache, or a compatible [Godot 4.8 stable editor](https://github.com/godotengine/godot/releases/tag/4.8-stable) on `PATH`; if none is available, it downloads and verifies the official editor for Linux x86-64, macOS arm64 or Windows x86-64. `sclk doctor` verifies the version and reads a frame without downloading, `sclk engine status` only locates the selected path (a managed cache is still SHA-256 checked), and `sclk engine install` installs explicitly. `--offline` or `SCLK_OFFLINE=1` forbids downloads by `sclk` only. `cargo install --locked --path .` also works. See [installation](docs/installation.md) for cache roots and download tools.
 
 After a release is published, install with the Linux script, Homebrew on Apple Silicon, or Scoop on Windows x64.
 

@@ -14,9 +14,11 @@ Engine (Godot 4.8 stable):
   The cache root is the first absolute XDG_CACHE_HOME, Windows LOCALAPPDATA, or
   HOME/.cache. --offline or SCLK_OFFLINE=1 forbids sclk downloads only; existing
   editor and template files still work. Runs trust a nonempty GODOT_BIN without
-  probing it, so a wrapper without --version still runs; doctor reports the
-  probe failure.
-  sclk engine status                   # locate path; no verify/download
+  a version check, so a wrapper without --version still runs; rendering still
+  reads a frame. engine status only locates: it SHA-256 checks a managed
+  cache but does not launch, version-check PATH/GODOT_BIN or download. doctor
+  checks the version and reads a frame without downloading.
+  sclk engine status                   # locate path; no launch/download
   sclk doctor                          # verify version and frame; no download
   sclk engine install                  # optional; --offline uses cache only
 
