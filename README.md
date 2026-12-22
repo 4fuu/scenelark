@@ -9,12 +9,10 @@ Scenelark lets coding agents inspect, edit and playtest Godot 4.8 projects from 
 
 ## Features
 
-- **Agent first.** `sclk --help` prints the embedded start guide, while `sclk guide TOPIC` and `sclk example NAME` print focused recipes and complete external scripts from the binary, with no repository checkout or network access. Project commands print one JSON object on stdout and send Godot logs to stderr; success is exit code 0 with `"ok":true`. Truncation and missing-scene errors include a concrete next-step hint.
-- **No editor GUI or plugin.** Scenelark drives the official Godot executable with `SceneTree` scripts and installs nothing into the project. Each command starts a fresh Godot process; `--editor --script` is unsupported.
-- **Headless by default.** `run` and `eval` launch Godot with `--headless`, which disables rendering and needs no display or GPU. `inspect`, `api` and `import` also run headless. `--render` or `--renderer MODE` enables rendering for `run` and `eval`.
-- **Screenshots and playtests without a display or GPU.** `play` and `capture` always render, using `--renderer auto` by default. On Linux, when no display is available or the native OpenGL context fails, `auto` falls back to `xvfb-run` with Mesa software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`) and GL Compatibility, so frame capture and input playtests work headlessly without a GPU. Unlike `--headless`, which never renders, this path creates a virtual display and renders in software. The fallback needs `xvfb-run`, `Xvfb`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and a `TMPDIR` without spaces. `--renderer software` forces it on Linux; `--renderer gpu` rejects software or unidentified renderers.
-- **Godot acquired and cached on demand.** Archives ship `sclk` and `LICENSE`, not Godot. A project command uses `GODOT_BIN`, a verified managed cache, or a compatible Godot 4.8 stable on `PATH`; if none is usable, it downloads and SHA-256 verifies the official editor into `<cache>/scenelark/4.8-stable` (the first absolute `XDG_CACHE_HOME`, Windows `LOCALAPPDATA`, then `~/.cache`). `--offline` or `SCLK_OFFLINE=1` blocks downloads by `sclk` only. `sclk doctor` checks the editor and renderer without downloading.
-- **No extra project dependencies.** Scenelark adds no plugin, daemon, or runtime dependency to the project, and requires no Python.
+- **Agent first:** `sclk --help`, `sclk guide` and `sclk example` embed guides and complete scripts, with no checkout or network. Project commands print one JSON object on stdout and Godot logs on stderr.
+- **Native scripts, no GUI or plugin:** Scenelark runs GDScript against a standard Godot 4.8 project without installing anything. `run`, `eval`, `inspect`, `api` and `import` default to headless; `--render` or `--renderer MODE` enables rendering.
+- **Screenshots and playtests without a GPU:** `play` and `capture` render, and on Linux with no display or failed native OpenGL they automatically fall back to Xvfb, xauth and Mesa software rendering. See [rendering](docs/usage.md#choose-rendering) for requirements and the difference from `--headless`.
+- **Godot on demand:** Scenelark downloads, SHA-256 verifies and caches the Godot 4.8 editor when no `GODOT_BIN`, cache or `PATH` install is usable. `--offline` or `SCLK_OFFLINE=1` blocks downloads by `sclk` only.
 
 ## Install
 
