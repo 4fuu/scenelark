@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
@@ -16,45 +16,6 @@ function Assert-True {
     }
 }
 
-function ConvertTo-QuotedArgument {
-    param([AllowEmptyString()][string]$Value)
-    if ($Value.Length -eq 0) {
-        return '""'
-    }
-    if ($Value -notmatch '[\s"]') {
-        return $Value
-    }
-    $builder = New-Object System.Text.StringBuilder
-    [void]$builder.Append('"')
-    $slashes = 0
-    foreach ($character in $Value.ToCharArray()) {
-        if ($character -eq '\') {
-            $slashes += 1
-            continue
-        }
-        if ($character -eq '"') {
-            $count = $slashes * 2 + 1
-            for ($index = 0; $index -lt $count; $index++) {
-                [void]$builder.Append('\')
-            }
-            [void]$builder.Append('"')
-            $slashes = 0
-            continue
-        }
-        for ($index = 0; $index -lt $slashes; $index++) {
-            [void]$builder.Append('\')
-        }
-        $slashes = 0
-        [void]$builder.Append($character)
-    }
-    $count = $slashes * 2
-    for ($index = 0; $index -lt $count; $index++) {
-        [void]$builder.Append('\')
-    }
-    [void]$builder.Append('"')
-    return $builder.ToString()
-}
-
 function Start-CapturedProcess {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
@@ -64,7 +25,9 @@ function Start-CapturedProcess {
     )
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $FilePath
-    $startInfo.Arguments = (@($Arguments) | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
+    foreach ($argument in @($Arguments)) {
+        [void]$startInfo.ArgumentList.Add([string]$argument)
+    }
     $startInfo.WorkingDirectory = $WorkingDirectory
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
@@ -421,7 +384,7 @@ func _initialize() -> void:
     Assert-True ($lockResult.ExitCode -eq 0) "lock holder failed: $($lockResult.StdOut) $($lockResult.StdErr)"
     $lockData = $lockResult.StdOut.Trim() | ConvertFrom-Json
     Assert-True ($lockData.ok -eq $true) 'lock holder did not report ok:true'
-    Assert-True ($lockData.value.waited -eq $true) 'lock holder did not report its wait'
+    Assert-True ($lockData.waited -eq $true) 'lock holder did not report its wait'
     $released = Invoke-Sclk @('eval', $game, 'return 2')
     Assert-True ($released.Data.value -eq 2) "lock was not released after completion: $($released.Data.value)"
 
@@ -470,9 +433,10 @@ extends SceneTree
 
 func _initialize() -> void:
     var sdk = load(OS.get_environment("SCLK_SDK"))
-    var pid := OS.create_process(OS.get_executable_path(), PackedStringArray([
-        "--headless", "--path", ".", "--script", "__CHILD__"
-    ]))
+    var child := OS.execute_with_pipe(OS.get_executable_path(), PackedStringArray([
+        "--headless", "--quiet", "--path", ".", "--script", "__CHILD__"
+    ]), false)
+    var pid := int(child.get("pid", -1))
     if pid <= 0:
         sdk.fail(self, "cannot start child Godot")
         return
@@ -486,7 +450,7 @@ func _initialize() -> void:
 '@.Replace('__CHILD__', $childGodot).Replace('__ALIVE__', $aliveGodot)
     Write-Utf8File $spawnScript $spawnText
     $spawned = Invoke-Sclk @('run', $game, $spawnScript)
-    Assert-True ([int]$spawned.Data.value.child_pid -gt 0) 'child Godot pid missing'
+    Assert-True ([int]$spawned.Data.child_pid -gt 0) 'child Godot pid missing'
     Assert-True (Test-Path -LiteralPath $aliveMarker -PathType Leaf) 'child Godot never started'
     Start-Sleep -Seconds 4
     Assert-True (-not (Test-Path -LiteralPath $lateMarker)) 'descendant Godot survived job cleanup'
