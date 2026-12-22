@@ -228,7 +228,32 @@ fn signals() -> std::io::Result<(Interrupt, Terminate)> {
     }
 }
 
-pub async fn execute(mut cmd: Command, timeout: Duration) -> Result<(), Failure> {
+pub async fn execute(cmd: Command, timeout: Duration) -> Result<(), Failure> {
+    let completed = run(cmd, timeout, None).await?;
+    if let Some(header) = completed.engine_error {
+        return Err(Failure::Error(format!("engine error diagnostic: {header}")));
+    }
+    Ok(())
+}
+
+pub async fn capture_stdout(
+    cmd: Command,
+    timeout: Duration,
+    limit: usize,
+) -> Result<Vec<u8>, Failure> {
+    Ok(run(cmd, timeout, Some(limit)).await?.stdout)
+}
+
+struct Completed {
+    stdout: Vec<u8>,
+    engine_error: Option<String>,
+}
+
+async fn run(
+    mut cmd: Command,
+    timeout: Duration,
+    capture_limit: Option<usize>,
+) -> Result<Completed, Failure> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -238,13 +263,20 @@ pub async fn execute(mut cmd: Command, timeout: Duration) -> Result<(), Failure>
     let (mut sigint, mut sigterm) = signals()
         .map_err(|error| Failure::Error(format!("failed to install signal handler: {error}")))?;
 
-    let (writer_tx, writer_rx) = sync_channel::<Vec<u8>>(QUEUE_CHUNKS);
-    let writer_state = Arc::new(WriterState::default());
-    let thread_state = Arc::clone(&writer_state);
-    thread::Builder::new()
-        .name("sclk-stderr".to_string())
-        .spawn(move || writer_loop(writer_rx, thread_state))
-        .map_err(|error| Failure::Error(format!("failed to start output writer: {error}")))?;
+    let (writer_tx, writer_state) = if capture_limit.is_some() {
+        let state = Arc::new(WriterState::default());
+        state.done.store(true, Ordering::SeqCst);
+        (None, state)
+    } else {
+        let (writer_tx, writer_rx) = sync_channel::<Vec<u8>>(QUEUE_CHUNKS);
+        let state = Arc::new(WriterState::default());
+        let thread_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("sclk-stderr".to_string())
+            .spawn(move || writer_loop(writer_rx, thread_state))
+            .map_err(|error| Failure::Error(format!("failed to start output writer: {error}")))?;
+        (Some(writer_tx), state)
+    };
 
     #[cfg(windows)]
     let (mut child, job) = windows_job::spawn(&mut cmd).map_err(|error| {
@@ -260,9 +292,19 @@ pub async fn execute(mut cmd: Command, timeout: Duration) -> Result<(), Failure>
     let stderr = child.stderr.take().expect("piped stderr");
 
     let scanner = Arc::new(Mutex::new(DiagnosticScanner::default()));
+    let captured = Arc::new(Mutex::new(Vec::new()));
     let mut readers = JoinSet::new();
-    readers.spawn(forward(stdout, None, writer_tx.clone()));
-    readers.spawn(forward(stderr, Some(Arc::clone(&scanner)), writer_tx));
+    match capture_limit {
+        None => {
+            let sender = writer_tx.expect("forward mode has a writer channel");
+            readers.spawn(forward(stdout, None, sender.clone()));
+            readers.spawn(forward(stderr, Some(Arc::clone(&scanner)), sender));
+        }
+        Some(limit) => {
+            readers.spawn(capture_limited(stdout, limit, Arc::clone(&captured)));
+            readers.spawn(drain(stderr));
+        }
+    }
 
     let sleep = tokio::time::sleep(timeout);
     tokio::pin!(sleep);
@@ -330,8 +372,60 @@ pub async fn execute(mut cmd: Command, timeout: Duration) -> Result<(), Failure>
         let code = status.code().unwrap_or(-1);
         return Err(Failure::Error(format!("Godot exited with status {code}")));
     }
-    if let Some(header) = engine_error(&scanner) {
-        return Err(Failure::Error(format!("engine error diagnostic: {header}")));
+    let stdout = captured
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let engine_error = if capture_limit.is_none() {
+        engine_error(&scanner)
+    } else {
+        None
+    };
+    Ok(Completed {
+        stdout,
+        engine_error,
+    })
+}
+
+async fn capture_limited<R>(
+    mut reader: R,
+    limit: usize,
+    captured: Arc<Mutex<Vec<u8>>>,
+) -> Result<(), Failure>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut buffer = [0u8; READ_CHUNK];
+    loop {
+        let count = reader
+            .read(&mut buffer)
+            .await
+            .map_err(|error| Failure::Error(format!("failed to read Godot output: {error}")))?;
+        if count == 0 {
+            break;
+        }
+        let mut out = captured.lock().unwrap_or_else(|error| error.into_inner());
+        if out.len() < limit {
+            let remaining = limit - out.len();
+            out.extend_from_slice(&buffer[..count.min(remaining)]);
+        }
+    }
+    Ok(())
+}
+
+async fn drain<R>(mut reader: R) -> Result<(), Failure>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut buffer = [0u8; READ_CHUNK];
+    loop {
+        let count = reader
+            .read(&mut buffer)
+            .await
+            .map_err(|error| Failure::Error(format!("failed to read Godot output: {error}")))?;
+        if count == 0 {
+            break;
+        }
     }
     Ok(())
 }
@@ -647,6 +741,35 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!late.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_stdout_is_limited_and_drains_large_output() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("head -c 1048576 /dev/zero; printf tail; head -c 1048576 /dev/zero >&2");
+        let started = Instant::now();
+        let captured = capture_stdout(cmd, Duration::from_secs(5), 4)
+            .await
+            .unwrap();
+        assert_eq!(captured, vec![0; 4]);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "elapsed {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_stdout_ignores_stderr() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("printf '4.7'; printf '4.8' >&2");
+        let captured = capture_stdout(cmd, Duration::from_secs(5), 16)
+            .await
+            .unwrap();
+        assert_eq!(captured, b"4.7");
     }
 
     #[cfg(windows)]
