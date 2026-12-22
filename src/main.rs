@@ -3,6 +3,7 @@ mod engine;
 mod installer;
 mod project;
 mod protocol;
+mod render;
 mod supervisor;
 mod tree;
 mod workspace;
@@ -11,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use render::Renderer;
 use serde_json::json;
 use supervisor::Failure;
 
@@ -20,31 +22,56 @@ impl From<String> for Failure {
     }
 }
 
-async fn dispatch() -> Result<String, Failure> {
+struct Output {
+    text: String,
+    ok: bool,
+}
+
+impl Output {
+    fn success(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ok: true,
+        }
+    }
+
+    fn doctor(text: String) -> Self {
+        let ok = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value.get("ok").and_then(|value| value.as_bool()))
+            .unwrap_or(false);
+        Self { text, ok }
+    }
+}
+
+async fn dispatch() -> Result<Output, Failure> {
     use cli::{Example, Topic};
-    match cli::parse()? {
-        cli::Command::Guide { topic } => Ok(match topic {
-            None | Some(Topic::Start) => include_str!("../docs/start.txt"),
-            Some(Topic::Api) => include_str!("../docs/api.txt"),
-            Some(Topic::Inspect) => include_str!("../docs/inspect.txt"),
-            Some(Topic::Capture) => include_str!("../docs/capture.txt"),
-            Some(Topic::Import) => include_str!("../docs/import.txt"),
-            Some(Topic::Eval) => include_str!("../docs/eval.txt"),
-            Some(Topic::Run) => include_str!("../docs/run.txt"),
-            Some(Topic::Edit) => include_str!("../docs/edit.txt"),
-            Some(Topic::Play) => include_str!("../docs/play.txt"),
-            Some(Topic::Export) => include_str!("../docs/export.txt"),
-            Some(Topic::Sdk) => include_str!("../sdk/scenelark.gd"),
-        }
-        .trim_end()
-        .into()),
-        cli::Command::Example { name } => Ok(match name {
-            Example::Create => include_str!("../examples/create.gd"),
-            Example::Edit => include_str!("../examples/edit.gd"),
-            Example::Playtest => include_str!("../examples/playtest.gd"),
-        }
-        .trim_end()
-        .into()),
+    let cli::Invocation { command, offline } = cli::parse()?;
+    match command {
+        cli::Command::Guide { topic } => Ok(Output::success(
+            match topic {
+                None | Some(Topic::Start) => include_str!("../docs/start.txt"),
+                Some(Topic::Api) => include_str!("../docs/api.txt"),
+                Some(Topic::Inspect) => include_str!("../docs/inspect.txt"),
+                Some(Topic::Capture) => include_str!("../docs/capture.txt"),
+                Some(Topic::Import) => include_str!("../docs/import.txt"),
+                Some(Topic::Eval) => include_str!("../docs/eval.txt"),
+                Some(Topic::Run) => include_str!("../docs/run.txt"),
+                Some(Topic::Edit) => include_str!("../docs/edit.txt"),
+                Some(Topic::Play) => include_str!("../docs/play.txt"),
+                Some(Topic::Export) => include_str!("../docs/export.txt"),
+                Some(Topic::Sdk) => include_str!("../sdk/scenelark.gd"),
+            }
+            .trim_end(),
+        )),
+        cli::Command::Example { name } => Ok(Output::success(
+            match name {
+                Example::Create => include_str!("../examples/create.gd"),
+                Example::Edit => include_str!("../examples/edit.gd"),
+                Example::Playtest => include_str!("../examples/playtest.gd"),
+            }
+            .trim_end(),
+        )),
         cli::Command::Api {
             class,
             search,
@@ -72,6 +99,8 @@ async fn dispatch() -> Result<String, Failure> {
                             "project".into(),
                         ],
                         false,
+                        Renderer::Auto,
+                        offline,
                         Duration::from_secs(60),
                     )
                     .await
@@ -88,23 +117,28 @@ async fn dispatch() -> Result<String, Failure> {
                             "engine".into(),
                         ],
                         false,
+                        Renderer::Auto,
+                        offline,
                         Duration::from_secs(60),
                     )
                     .await
                 }
             }
+            .map(Output::success)
         }
         cli::Command::Import { project, timeout } => {
             let game = project::Project::open(&project)?;
             if !game.root.join("project.godot").is_file() {
                 return Err(Failure::Error("import requires project.godot".into()));
             }
-            let mut command = engine::command(false)?;
+            let mut command = engine::command(false, Renderer::Auto, offline, &game.root).await?;
             command
                 .current_dir(&game.root)
                 .args(["--path", ".", "--import"]);
             supervisor::execute(command, timeout).await?;
-            Ok(json!({"ok": true, "project": game.root}).to_string())
+            Ok(Output::success(
+                json!({"ok": true, "project": game.root}).to_string(),
+            ))
         }
         cli::Command::Inspect {
             project,
@@ -125,15 +159,19 @@ async fn dispatch() -> Result<String, Failure> {
                 include_str!("../sdk/inspect.gd"),
                 vec![scene, node, mode.into(), search.unwrap_or_default()],
                 false,
+                Renderer::Auto,
+                offline,
                 Duration::from_secs(60),
             )
             .await
+            .map(Output::success)
         }
         cli::Command::Capture {
             project,
             output,
             scene,
             steps,
+            renderer,
         } => {
             let game = project::Project::open(&project)?;
             let resolved = resolve_capture_output(&game.root, &output)?;
@@ -149,11 +187,14 @@ async fn dispatch() -> Result<String, Failure> {
             let image = staging.path().join("frame.png");
             let image_path = godot_path(&image)?;
             check_godot_arg(&image_path, "output directory")?;
+            let renderer = renderer.unwrap_or_default();
             let result = builtin(
                 &game,
                 include_str!("../sdk/capture.gd"),
                 vec![scene, image_path, steps.to_string()],
                 true,
+                renderer,
+                offline,
                 Duration::from_secs(60),
             )
             .await?;
@@ -167,12 +208,13 @@ async fn dispatch() -> Result<String, Failure> {
                 }
             })?;
             value["output"] = json!(resolved);
-            Ok(value.to_string())
+            Ok(Output::success(value.to_string()))
         }
         cli::Command::Eval {
             project,
             code,
             render,
+            renderer,
             timeout,
         } => {
             let game = project::Project::open(&project)?;
@@ -185,9 +227,21 @@ async fn dispatch() -> Result<String, Failure> {
                     "expected a GDScript body; see sclk guide eval".into(),
                 ));
             }
+            let render = render || renderer.is_some();
+            let renderer = renderer.unwrap_or_default();
             let script = build_eval_script(&body);
-            match builtin(&game, &script, vec![], render, timeout).await {
-                Ok(value) => Ok(value),
+            match builtin(
+                &game,
+                &script,
+                vec![],
+                render,
+                renderer,
+                offline,
+                timeout,
+            )
+            .await
+            {
+                Ok(value) => Ok(Output::success(value)),
                 Err(Failure::Error(message)) => Err(Failure::Error(format!(
                     "{message}; eval body starts at task.gd line 3 (subtract 2 from task.gd line numbers)"
                 ))),
@@ -196,15 +250,19 @@ async fn dispatch() -> Result<String, Failure> {
         }
         cli::Command::Engine(action) => {
             let path = match action {
-                cli::Engine::Install => installer::install()?,
+                cli::Engine::Install => installer::install(offline, None)?,
                 cli::Engine::Status => engine::editor()?,
             };
             let path = path
                 .to_str()
                 .ok_or_else(|| Failure::Error("editor path is not UTF-8".into()))?;
-            Ok(json!({"ok":true, "path":path}).to_string())
+            Ok(Output::success(json!({"ok":true, "path":path}).to_string()))
         }
-        cli::Command::Init { project } => workspace::init(&project),
+        cli::Command::Doctor { renderer } => {
+            let renderer = renderer.unwrap_or_default();
+            engine::doctor(renderer).await.map(Output::doctor)
+        }
+        cli::Command::Init { project } => workspace::init(&project).map(Output::success),
         cli::Command::Snapshot {
             project,
             destination,
@@ -212,16 +270,18 @@ async fn dispatch() -> Result<String, Failure> {
         | cli::Command::Restore {
             snapshot: project,
             destination,
-        } => workspace::duplicate(&project, &destination),
+        } => workspace::duplicate(&project, &destination).map(Output::success),
         cli::Command::Export {
             project,
             preset,
             output,
-        } => workspace::export(&project, &preset, &output).await,
-        cli::Command::Play(run) => run_script(run, true).await,
+        } => workspace::export(&project, &preset, &output, offline)
+            .await
+            .map(Output::success),
+        cli::Command::Play(run) => run_script(run, true, offline).await.map(Output::success),
         cli::Command::Run(run) => {
-            let render = run.render;
-            run_script(run, render).await
+            let render = run.render || run.renderer.is_some();
+            run_script(run, render, offline).await.map(Output::success)
         }
     }
 }
@@ -410,6 +470,8 @@ async fn builtin(
     source: &str,
     args: Vec<String>,
     render: bool,
+    renderer: Renderer,
+    offline: bool,
     timeout: Duration,
 ) -> Result<String, Failure> {
     let scratch = game.scratch()?;
@@ -423,23 +485,26 @@ async fn builtin(
             entry: script,
             args: args.into_iter().map(Into::into).collect(),
             render,
+            renderer: Some(renderer),
             timeout,
         },
+        offline,
     )
     .await
 }
 
-async fn run_script(mut run: cli::Run, render: bool) -> Result<String, Failure> {
+async fn run_script(mut run: cli::Run, render: bool, offline: bool) -> Result<String, Failure> {
     let project = project::Project::open(&run.project)?;
     let scratch = project.scratch()?;
     run.render = render;
-    execute(&project, &scratch, run).await
+    execute(&project, &scratch, run, offline).await
 }
 
 async fn execute(
     project: &project::Project,
     scratch: &tempfile::TempDir,
     run: cli::Run,
+    offline: bool,
 ) -> Result<String, Failure> {
     let entry = project.entry(&run.entry)?;
     let result = scratch.path().join("result.json");
@@ -447,7 +512,8 @@ async fn execute(
     let scan = scratch.path().join("scan.gd");
     std::fs::write(&sdk, include_str!("../sdk/scenelark.gd"))?;
     std::fs::write(&scan, include_str!("../sdk/scan.gd"))?;
-    let mut command = engine::command(run.render)?;
+    let renderer = run.renderer.unwrap_or_default();
+    let mut command = engine::command(run.render, renderer, offline, &project.root).await?;
     command
         .current_dir(&project.root)
         .args(["--path", ".", "--script"])
@@ -467,17 +533,25 @@ async fn execute(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let (code, error) = match dispatch().await {
-        Ok(result) => {
-            println!("{result}");
-            return ExitCode::SUCCESS;
+    match dispatch().await {
+        Ok(output) => {
+            println!("{}", output.text);
+            if output.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
-        Err(Failure::Interrupted(signal)) => (
-            128 + signal as u8,
-            format!("interrupted by signal {signal}"),
-        ),
-        Err(Failure::Error(message)) => (1, message),
-    };
-    println!("{}", json!({"ok": false, "error": error}));
-    ExitCode::from(code)
+        Err(Failure::Interrupted(signal)) => {
+            println!(
+                "{}",
+                json!({"ok": false, "error": format!("interrupted by signal {signal}")})
+            );
+            ExitCode::from(128 + signal as u8)
+        }
+        Err(Failure::Error(message)) => {
+            println!("{}", json!({"ok": false, "error": message}));
+            ExitCode::from(1)
+        }
+    }
 }

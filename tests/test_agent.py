@@ -413,7 +413,8 @@ class AgentCliTests(unittest.TestCase):
     def test_help_guides_and_examples_are_self_contained(self):
         help_text = self.text("--help")
         for needle in (
-            "Usage: sclk <COMMAND>",
+            "Usage: sclk [OPTIONS] <COMMAND>",
+            "--offline",
             "sclk example create",
             "sclk inspect",
             "sclk api --project",

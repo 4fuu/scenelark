@@ -89,3 +89,220 @@ class WorkspaceTests(unittest.TestCase):
             check_export.find_godot(), isolated, probe, self.root, "cli"
         )
         self.assertEqual(check_export.audit_pck(raw, logical, {"player.gd", "other.gd"}), [])
+
+    def isolated_template_env(self):
+        home = self.root / "empty-home"
+        data = self.root / "empty-data"
+        bin_dir = self.root / "empty-bin"
+        for path in (home, data, bin_dir):
+            path.mkdir()
+        return dict(
+            os.environ,
+            HOME=str(home),
+            XDG_DATA_HOME=str(data),
+            XDG_CACHE_HOME=str(self.game / ".cache"),
+            PATH=str(bin_dir),
+        )
+
+    def source_snapshot(self):
+        return {
+            str(path.relative_to(self.game)): (
+                path.is_dir(),
+                None if path.is_dir() else path.read_bytes(),
+            )
+            for path in sorted(self.game.rglob("*"))
+        }
+
+    def test_export_missing_preset_does_not_fetch_template(self):
+        self.cli("init", self.game)
+        (self.game / "export_presets.cfg").write_text(check_export.LINUX_PRESET)
+        before = self.source_snapshot()
+        output = self.root / "missing-preset-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Missing",
+            "--output",
+            output,
+            ok=False,
+            env=self.isolated_template_env(),
+        )
+        self.assertIn("preset", data["error"])
+        self.assertFalse(output.exists())
+        self.assertFalse((self.game / ".cache").exists())
+        self.assertEqual(self.source_snapshot(), before)
+
+    def test_export_rejects_empty_template_cache_inside_project(self):
+        self.cli("init", self.game)
+        (self.game / "export_presets.cfg").write_text(check_export.LINUX_PRESET)
+        before = self.source_snapshot()
+        output = self.root / "inside-cache-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Linux",
+            "--output",
+            output,
+            ok=False,
+            env=self.isolated_template_env(),
+        )
+        error = data["error"].lower()
+        self.assertTrue(
+            any(word in error for word in ("template", "cache", "project")), data["error"]
+        )
+        self.assertFalse(output.exists())
+        self.assertFalse((self.game / ".cache").exists())
+        self.assertEqual(self.source_snapshot(), before)
+
+    def test_export_rejects_non_linux_or_non_x86_64_preset_before_template(self):
+        self.cli("init", self.game)
+        env = self.isolated_template_env()
+        cases = [
+            (
+                "Windows",
+                check_export.LINUX_PRESET.replace('name="Linux"', 'name="Windows"').replace(
+                    'platform="Linux"', 'platform="Windows Desktop"'
+                ),
+                "Linux preset",
+            ),
+            (
+                "LinuxArm",
+                check_export.LINUX_PRESET.replace('name="Linux"', 'name="LinuxArm"').replace(
+                    'binary_format/architecture="x86_64"',
+                    'binary_format/architecture="arm64"',
+                ),
+                "x86_64",
+            ),
+        ]
+        for preset, contents, expected in cases:
+            with self.subTest(preset=preset):
+                (self.game / "export_presets.cfg").write_text(contents)
+                before = self.source_snapshot()
+                output = self.root / f"{preset}-output"
+                data = self.cli(
+                    "export",
+                    self.game,
+                    "--preset",
+                    preset,
+                    "--output",
+                    output,
+                    ok=False,
+                    env=env,
+                )
+                self.assertIn(expected, data["error"])
+                self.assertFalse(output.exists())
+                self.assertFalse((self.game / ".cache").exists())
+                self.assertEqual(self.source_snapshot(), before)
+
+    def test_export_offline_uses_valid_custom_linux_template(self):
+        data_home = os.environ.get("XDG_DATA_HOME")
+        if data_home and Path(data_home).is_absolute():
+            share = Path(data_home)
+        else:
+            share = Path.home() / ".local/share"
+        template = share / "godot/export_templates/4.8.stable/linux_release.x86_64"
+        self.assertTrue(template.is_file(), template)
+        self.cli("init", self.game)
+        (self.game / "main.gd").write_text("extends Node\n", encoding="utf-8")
+        preset = check_export.LINUX_PRESET.replace(
+            'custom_template/release=""', f'custom_template/release="{template}"'
+        )
+        (self.game / "export_presets.cfg").write_text(preset)
+        home = self.root / "custom-home"
+        data_dir = self.root / "custom-data"
+        cache = self.root / "custom-cache"
+        for path in (home, data_dir, cache):
+            path.mkdir()
+        env = dict(
+            os.environ,
+            HOME=str(home),
+            XDG_DATA_HOME=str(data_dir),
+            XDG_CACHE_HOME=str(cache),
+        )
+        output = self.root / "custom-template-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Linux",
+            "--output",
+            output,
+            "--offline",
+            env=env,
+        )
+        self.assertTrue(Path(data["executable"]).is_file())
+        self.assertTrue(Path(data["pck"]).is_file())
+        self.assertEqual(list(cache.iterdir()), [])
+
+    def test_export_real_preset_name_with_semicolon_and_comments(self):
+        self.cli("init", self.game)
+        (self.game / "main.gd").write_text("extends Node\n", encoding="utf-8")
+        preset = "; generated preset\n" + check_export.LINUX_PRESET.replace(
+            'name="Linux"', 'name="Linux; Desktop" ; release preset'
+        ).replace(
+            'platform="Linux"', 'platform="Linux" ; native'
+        ).replace(
+            'binary_format/architecture="x86_64"',
+            'binary_format/architecture="x86_64" ; native',
+        )
+        (self.game / "export_presets.cfg").write_text(preset)
+        output = self.root / "semicolon-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Linux; Desktop",
+            "--output",
+            output,
+            "--offline",
+        )
+        self.assertTrue(Path(data["executable"]).is_file())
+        self.assertTrue(Path(data["pck"]).is_file())
+
+    def test_export_relative_custom_template_does_not_use_cli_cwd(self):
+        self.cli("init", self.game)
+        (self.game / "main.gd").write_text("extends Node\n", encoding="utf-8")
+        (self.root / "cwd-template").write_bytes(b"not in project")
+        preset = check_export.LINUX_PRESET.replace(
+            'custom_template/release=""', 'custom_template/release="cwd-template"'
+        )
+        (self.game / "export_presets.cfg").write_text(preset)
+        before = self.source_snapshot()
+        output = self.root / "cwd-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Linux",
+            "--output",
+            output,
+            "--offline",
+            ok=False,
+            env=self.isolated_template_env(),
+        )
+        self.assertIn("custom export template not found", data["error"])
+        self.assertFalse(output.exists())
+        self.assertFalse((self.game / ".cache").exists())
+        self.assertEqual(self.source_snapshot(), before)
+
+    def test_export_rejects_project_link_before_reading_presets(self):
+        self.cli("init", self.game)
+        external = self.root / "external-presets.cfg"
+        external.write_text(check_export.LINUX_PRESET)
+        (self.game / "export_presets.cfg").symlink_to(external)
+        output = self.root / "link-output"
+        data = self.cli(
+            "export",
+            self.game,
+            "--preset",
+            "Linux",
+            "--output",
+            output,
+            ok=False,
+            env=self.isolated_template_env(),
+        )
+        self.assertIn("link", data["error"].lower())
+        self.assertFalse(output.exists())
+        self.assertFalse((self.game / ".cache").exists())
