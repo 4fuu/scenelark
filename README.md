@@ -5,7 +5,9 @@
   </picture>
 </p>
 
-Scenelark lets coding agents inspect, edit, evaluate and playtest standard Godot 4.8 projects with native external GDScript, without plugins or project dependencies. Embedded guides and examples start with `sclk --help`, `sclk guide`, and `sclk example`.
+Scenelark lets coding agents inspect, edit and playtest Godot 4.8 projects from the terminal. It runs native GDScript outside your game, with no plugin or project dependency.
+
+Start with `sclk --help`, `sclk guide` or `sclk example create`. The guides and scripts are built into the binary.
 
 ## Install
 
@@ -64,11 +66,14 @@ sclk inspect game --node Player
 | Capture or playtest | `sclk capture game out.png`, `sclk play game script.gd` |
 | Read embedded guidance | `sclk guide TOPIC`, `sclk example NAME` |
 
-Each command starts a fresh process and prints one JSON result on stdout (Godot logs on stderr); success is exit 0 and `"ok":true`. `capture` saves one frame; use `play` or `eval` for input, assertions and screenshots. See the [command guide](docs/usage.md).
+Each run starts a fresh Godot process. Project commands print one JSON result on stdout and send logs to stderr. Check for exit code 0 and `"ok":true`. Help, guides and examples print plain text.
 
 ## Boundaries
 
-Scenelark is an early release and may change between dated versions. It is not a sandbox: scripts run with your permissions and writes are not rolled back; snapshot before edits or imports and close the Godot editor. Commands use `GODOT_BIN`, a verified cache, or a compatible Godot 4.8 stable editor on `PATH`, otherwise they download and verify the official editor (Linux x86-64, macOS arm64, Windows x86-64); `--offline` or `SCLK_OFFLINE=1` blocks `sclk` downloads only. `play` and `capture` render by default, `run` and `eval` stay headless unless rendering is requested, and Linux can fall back to Xvfb + Mesa; macOS and Windows need a graphical session. Linux x86-64 is the tested workflow and the only export target. Default `inspect` reads saved state; `sclk inspect game --runtime` observes after `_ready`, and `api` reports ClassDB metadata unless `--project` is given.
+- Use trusted projects only. Scripts run with your permissions and failed edits persist. Close the Godot editor and take a snapshot before edits or imports.
+- If no local editor is available, `sclk` downloads and verifies Godot 4.8 on first use. `--offline` blocks downloads by `sclk` only. Run `sclk doctor` to check the editor and renderer without downloading.
+- `play` and `capture` render by default. Linux can fall back to Xvfb and Mesa; macOS and Windows need a graphical session. `export` supports Linux x86-64 only and may download a 1.35 GB template archive on first use.
+- `inspect` reads saved state. Use `sclk inspect game --runtime` to see the scene after `_ready`.
 
 Docs: [installation](docs/installation.md), [command guide](docs/usage.md), [architecture](docs/architecture.md), [releasing sclk](docs/release.md).
 
