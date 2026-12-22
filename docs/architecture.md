@@ -2,7 +2,7 @@
 
 Scenelark runs native GDScript against a standard Godot project. Rust owns the command line, files outside the project and process lifetime. Godot owns scenes, resources, input, physics and rendering. The game never needs Scenelark to run. The implementation is one Cargo package and one `sclk` binary, with no resident service, network listener, project plugin, language interpreter or engine fork. Start with the official Linux x86-64 Godot 4.8 editor; an export template can run a game but cannot replace the editor for automation.
 
-The CLI is designed to be self-contained for agents. `sclk --help` embeds the offline start guide, each subcommand embeds its own usage and failure rules, and `sclk guide` and `sclk example` serve the remaining recipes and complete external scripts from the binary.
+The CLI is designed to be self-contained for agents. `sclk --help` embeds the offline start guide, each subcommand embeds its own usage and available guidance, and `sclk guide` and `sclk example` serve the remaining recipes and complete external scripts from the binary.
 
 ## One command owns one run
 
@@ -26,7 +26,7 @@ Keep CLI routing, the Cargo manifest and the lockfile under one owner. Pass owne
 
 `api`, `inspect`, `capture` and `eval` are built-in tasks: Rust writes a task script from `sdk/` into the private scratch directory and executes it through the normal runner. The project never receives automation files. Each built-in still follows the same lock, scratch, timeout, diagnostic and JSON rules as `run`.
 
-Two boundaries matter for callers. `sclk inspect` loads and instantiates a saved scene off-tree, so `_ready`, physics and gameplay do not run and the result describes saved scene state. `sclk api` queries the installed engine's class metadata in an empty temporary project without loading the game; it lists engine classes, members and constants, not a guarantee that every member is callable from a game `SceneTree`, and it does not include project scripts or autoloads. Runtime state belongs to `eval`, `run` or `play`.
+Two boundaries matter for callers. `sclk inspect` loads and instantiates a saved scene off-tree, so `_ready`, physics and gameplay do not run and the result describes saved scene state. Instantiation and property reads can still execute `_init`, property getters and project autoloads, so `inspect` is not guaranteed to be side-effect free. `sclk api` queries the installed engine's class metadata in an empty temporary project without loading the game; it lists engine classes, members and constants, not a guarantee that every member is callable from a game `SceneTree`, and it does not include project scripts or autoloads. Runtime state belongs to `eval`, `run` or `play`.
 
 ## Preserve the runner contract
 
@@ -54,7 +54,7 @@ The SDK preserves existing scene UIDs on save and rejects compressed binary scen
 | `guide [TOPIC]` / `example NAME` | Print embedded text to stdout. No JSON object and no engine launch. |
 | `api [CLASS] [--search QUERY]` | Query installed engine class metadata in an empty temporary project. Does not load the game or include project scripts; metadata is not a runtime callability guarantee. |
 | `import PROJECT` | Run Godot's import pass in place. Writes caches and sidecars; refuses a directory without `project.godot`; default timeout 300 seconds. |
-| `inspect PROJECT [--scene PATH] [--node PATH]` | Instantiate a saved scene off-tree and report the hierarchy or one node's editor-visible properties. Does not run `_ready` or gameplay; output is capped and sets `truncated`. |
+| `inspect PROJECT [--scene PATH] [--node PATH]` | Instantiate a saved scene off-tree and report the hierarchy or one node's editor-visible properties. Does not run `_ready` or gameplay, but `_init`, getters and autoloads can still run; output is capped and sets `truncated`. |
 | `capture PROJECT OUTPUT.png` | Run the scene normally, wait physics steps and save a new PNG outside the project through a private staging file and no-replace hard link. Requires rendering; refuses an existing or in-project output. |
 | `eval PROJECT [CODE]` | Run a GDScript function body with `self` as a fresh `SceneTree` and `sdk` preloaded. Returns `{"ok":true,"value":...}`; detected engine errors fail the command. Reads code from stdin when omitted. |
 | `init PROJECT` | Create a minimal standard project in a new or empty directory. Refuse existing content. |
