@@ -5,9 +5,16 @@
   </picture>
 </p>
 
-Scenelark lets coding agents inspect, edit and playtest Godot 4.8 projects from the terminal. It runs native GDScript outside your game, with no plugin or project dependency.
+Scenelark lets coding agents inspect, edit and playtest Godot 4.8 projects from the terminal. It runs native GDScript against a standard project, with no editor GUI, plugin, or project dependency.
 
-Start with `sclk --help`, `sclk guide` or `sclk example create`. The guides and scripts are built into the binary.
+## Features
+
+- **Agent first.** `sclk --help` prints the embedded start guide, while `sclk guide TOPIC` and `sclk example NAME` print focused recipes and complete external scripts from the binary, with no repository checkout or network access. Project commands print one JSON object on stdout and send Godot logs to stderr; success is exit code 0 with `"ok":true`. Truncation and missing-scene errors include a concrete next-step hint.
+- **No editor GUI or plugin.** Scenelark drives the official Godot executable with `SceneTree` scripts and installs nothing into the project. Each command starts a fresh Godot process; `--editor --script` is unsupported.
+- **Headless by default.** `run` and `eval` launch Godot with `--headless`, which disables rendering and needs no display or GPU. `inspect`, `api` and `import` also run headless. `--render` or `--renderer MODE` enables rendering for `run` and `eval`.
+- **Screenshots and playtests without a display or GPU.** `play` and `capture` always render, using `--renderer auto` by default. On Linux, when no display is available or the native OpenGL context fails, `auto` falls back to `xvfb-run` with Mesa software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`) and GL Compatibility, so frame capture and input playtests work headlessly without a GPU. Unlike `--headless`, which never renders, this path creates a virtual display and renders in software. The fallback needs `xvfb-run`, `Xvfb`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and a `TMPDIR` without spaces. `--renderer software` forces it on Linux; `--renderer gpu` rejects software or unidentified renderers.
+- **Godot acquired and cached on demand.** Archives ship `sclk` and `LICENSE`, not Godot. A project command uses `GODOT_BIN`, a verified managed cache, or a compatible Godot 4.8 stable on `PATH`; if none is usable, it downloads and SHA-256 verifies the official editor into `<cache>/scenelark/4.8-stable` (the first absolute `XDG_CACHE_HOME`, Windows `LOCALAPPDATA`, then `~/.cache`). `--offline` or `SCLK_OFFLINE=1` blocks downloads by `sclk` only. `sclk doctor` checks the editor and renderer without downloading.
+- **No extra project dependencies.** Scenelark adds no plugin, daemon, or runtime dependency to the project, and requires no Python.
 
 ## Install
 
@@ -33,7 +40,7 @@ scoop bucket add scenelark https://github.com/4fuu/scenelark
 scoop install scenelark/sclk
 ```
 
-Archives contain `sclk` and `LICENSE`, not Godot. Build from source with Rust 1.85+: `cargo install --locked --path .`. See [installation](docs/installation.md).
+Build from source with Rust 1.85+: `cargo install --locked --path .`. See [installation](docs/installation.md).
 
 ## Quick start
 
@@ -66,14 +73,11 @@ sclk inspect game --node Player
 | Capture or playtest | `sclk capture game out.png`, `sclk play game script.gd` |
 | Read embedded guidance | `sclk guide TOPIC`, `sclk example NAME` |
 
-Each run starts a fresh Godot process. Project commands print one JSON result on stdout and send logs to stderr. Check for exit code 0 and `"ok":true`. Help, guides and examples print plain text.
-
 ## Boundaries
 
-- Use trusted projects only. Scripts run with your permissions and failed edits persist. Close the Godot editor and take a snapshot before edits or imports.
-- If no local editor is available, `sclk` downloads and verifies Godot 4.8 on first use. `--offline` blocks downloads by `sclk` only. Run `sclk doctor` to check the editor and renderer without downloading.
-- `play` and `capture` render by default. Linux can fall back to Xvfb and Mesa; macOS and Windows need a graphical session. `export` supports Linux x86-64 only and may download a 1.35 GB template archive on first use.
-- `inspect` reads saved state. Use `sclk inspect game --runtime` to see the scene after `_ready`.
+- Use trusted projects only. Scripts and autoloads run with your permissions and failed edits persist. Close the Godot editor and take a snapshot before edits or imports.
+- `inspect` reads saved scene state. Use `sclk inspect game --runtime` to observe the scene after `_ready`. Off-tree instantiation, `api --project` and property reads can still run constructors, getters, autoloads and script initialization, so they are not guaranteed side-effect-free.
+- Platform limits: `export` supports Linux x86-64 only and may download a 1.35 GB template archive on first use. macOS and Windows rendering needs a graphical session.
 
 Docs: [installation](docs/installation.md), [command guide](docs/usage.md), [architecture](docs/architecture.md), [releasing sclk](docs/release.md).
 
