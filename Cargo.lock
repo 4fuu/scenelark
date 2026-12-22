@@ -290,6 +290,7 @@ dependencies = [
  "clap",
  "libc",
  "regex",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",
