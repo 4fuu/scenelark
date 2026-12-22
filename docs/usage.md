@@ -4,17 +4,27 @@ Scenelark is self-guiding for agents: `--help`, guide topics and example scripts
 
 ## Get guidance from the binary
 
-No external guide or repository checkout is needed once `sclk` and Godot are installed:
+No external guide or repository checkout is needed; the binary embeds the guides and can acquire Godot 4.8 stable on first need:
 
-- `sclk --help` prints the offline start guide, including a full demo workflow, the command list and the output contract. Every subcommand has `--help` with its flags and usage; several embed the matching focused guide.
+- `sclk --help` prints the embedded start guide, including a full demo workflow, the command list and the output contract. Every subcommand has `--help` with its flags and usage; several embed the matching focused guide.
 - `sclk guide` prints the start guide. Topics are `start`, `api`, `inspect`, `capture`, `import`, `eval`, `run`, `edit`, `play`, `export` and `sdk`; `sdk` prints the exact bundled SDK source.
 - `sclk example create`, `edit` and `playtest` print complete external GDScript files to stdout.
 
 ## Choose the editor
 
-`sclk engine status` shows the selected executable path without launching or downloading anything. Selection order is a nonempty `GODOT_BIN`, a verified managed installation, then `godot` on `PATH`. An invalid explicit override or corrupt managed binary fails instead of silently selecting another editor.
+A command that runs a project or script selects, in order, a nonempty `GODOT_BIN` (trusted for runs), a verified managed cache, or a compatible Godot 4.8 stable `godot` on `PATH`. If none is usable, the first command downloads and verifies the official editor for Linux x86-64, macOS arm64 or Windows x86-64, then publishes it atomically into the user cache. An invalid explicit override or corrupt managed cache fails instead of silently selecting another editor. Managed installs support those three targets.
 
-`sclk engine install` explicitly installs the Linux x86-64 editor under `$XDG_CACHE_HOME/scenelark/4.8-stable` (default `~/.cache/scenelark/4.8-stable`). It requires `curl` and `unzip`, verifies both the archive and the executable against pinned SHA-256 digests, and publishes atomically. A valid install works offline. If the cached binary is damaged, move it aside before reinstalling. Export templates are separate. macOS and Windows need a separately installed official Godot 4.8 stable editor. The real-engine game workflow targets Linux x86-64.
+The cache root is the first nonempty absolute `XDG_CACHE_HOME`, then on Windows an absolute `LOCALAPPDATA`, then `$HOME/.cache` with an absolute `HOME`; relative values are ignored. Managed files live under `<cache>/scenelark/4.8-stable`. Downloads use `curl` plus `unzip` on Linux and macOS, or `curl.exe` plus `tar.exe` on Windows. Both the archive and the extracted executable (or macOS app bundle) are checked against pinned SHA-256 digests. During commands that run a project, a cache destination that resolves inside that project is rejected before creating directories.
+
+`sclk engine status` only locates the selected executable path: it does not launch Godot, check its version or download anything. Runs trust a nonempty `GODOT_BIN` without probing it, so a wrapper that does not implement `--version` still runs; `sclk doctor` probes the version and reports a probe failure. `sclk doctor [--renderer MODE]` never downloads; it verifies the selected editor's version, checks platform tools and the requested renderer, reads a frame, and prints one diagnostic JSON object with `engine`, `dependencies`, `renderer`, `failures` and `next_steps`, exiting nonzero when `ok` is false. `sclk engine install` explicitly installs the pinned editor for the current platform; a valid cache is reused, `--offline` uses the cache only, and a damaged cache fails so you can move it aside before reinstalling.
+
+`--offline` (accepted anywhere before `--`) or `SCLK_OFFLINE=1` disables downloads by `sclk` only: a usable editor (`GODOT_BIN`, verified cache or compatible `PATH`) must already be available, and export additionally needs an existing template. It does not block network access from Godot or project scripts.
+
+## Choose rendering
+
+`--renderer auto|gpu|software` is accepted by `run`, `eval`, `play`, `capture` and `doctor`. Passing `--renderer` enables rendering for `run` and `eval`; `--render` is shorthand for `--renderer auto`. Default `run` and `eval` are headless, while `play` and `capture` always render and `doctor` diagnoses rendering by default. `--renderer` after `--` is forwarded to the script.
+
+`auto` prefers an available native rendering context on all three platforms, including native software rendering. On Linux, when there is no display or the native context fails, it falls back to `xvfb-run` with Mesa software OpenGL, GL Compatibility and dummy audio; that fallback needs `xvfb-run`, `Xvfb`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and a `TMPDIR` without spaces. macOS and Windows rendering needs a graphical session. Explicit `software` is Linux only and uses the Xvfb and Mesa path. `gpu` rejects a software renderer or a context it cannot classify as GPU, and reports the probe failure.
 
 ## Create and import
 
@@ -67,13 +77,13 @@ sclk api --project game player.gd --search speed
 ## Run an external script
 
 ```text
-sclk run PROJECT EXTERNAL.gd [--render] [--timeout SECONDS] [-- args...]
-sclk play PROJECT EXTERNAL.gd [--timeout SECONDS] [-- args...]
+sclk run PROJECT EXTERNAL.gd [--render] [--renderer MODE] [--timeout SECONDS] [-- args...]
+sclk play PROJECT EXTERNAL.gd [--renderer MODE] [--timeout SECONDS] [-- args...]
 ```
 
-`PROJECT` must be an existing empty directory or one containing `project.godot`; `res://` resolves there. Keep the entry script outside the project, including its resolved symlink target. Paths that Godot would reinterpret, such as leading or trailing whitespace, newlines, `%20` or non-UTF-8 bytes, are rejected, as are backslashes on Unix. `run` launches headless by default. `run --render` and `play` enable rendering. The timeout defaults to 60 seconds and accepts positive values up to 86,400. Arguments after `--` are forwarded without shell evaluation and read with `OS.get_cmdline_user_args()`; Godot's own whitespace and `%20` transformations still apply.
+`PROJECT` must be an existing empty directory or one containing `project.godot`; `res://` resolves there. Keep the entry script outside the project, including its resolved symlink target. Paths that Godot would reinterpret, such as leading or trailing whitespace, newlines, `%20` or non-UTF-8 bytes, are rejected, as are backslashes on Unix. `run` launches headless by default; `--render` or `--renderer MODE` enables rendering, while `play` always renders and accepts `--renderer`. The timeout defaults to 60 seconds and accepts positive values up to 86,400. Arguments after `--` are forwarded without shell evaluation and read with `OS.get_cmdline_user_args()`; Godot's own whitespace and `%20` transformations still apply.
 
-A nonblocking directory lock excludes competing Scenelark commands on the same project, including aliases. Unrelated projects run in parallel. The lock does not coordinate with the Godot editor or other filesystem writers. Background jobs are unsupported. Scenelark is not a GUI controller: it runs `SceneTree` scripts headless or with `--render`; `--editor --script` is unsupported.
+A nonblocking directory lock excludes competing Scenelark commands on the same project, including aliases. Unrelated projects run in parallel. The lock does not coordinate with the Godot editor or other filesystem writers. Background jobs are unsupported. Scenelark is not a GUI controller: it runs `SceneTree` scripts headless or with rendering (`--render` or `--renderer`); `--editor --script` is unsupported.
 
 The script runs as an `extends SceneTree` entry point, not an `EditorPlugin`. Finish exactly once. With the SDK, call `sdk.succeed` or `sdk.fail`. Without it, write one UTF-8 JSON object directly to `SCLK_RESULT`, close the file and call `quit(0)`: `{"ok":true}` for success, or `{"ok":false,"error":"reason"}` for failure. The CLI forwards the trimmed original result plus a newline, preserving number formatting and key order. Missing or invalid results, nonzero exits, detected engine errors and timeouts fail the command. Keep diagnostics enabled; log scanning can miss suppressed errors or long messages without a backtrace.
 
@@ -96,10 +106,10 @@ The optional [SDK](../sdk/scenelark.gd) lives in a private temporary directory f
 ## Evaluate a function body
 
 ```text
-sclk eval PROJECT [CODE] [--render] [--timeout SECONDS]
+sclk eval PROJECT [CODE] [--render] [--renderer MODE] [--timeout SECONDS]
 ```
 
-`eval` runs a GDScript function body, passed as an argument or read from stdin. `self` is a fresh `SceneTree` and `sdk` is preloaded. Use `return`, not `quit` or `sdk.succeed`. The JSON result is `{"ok":true,"value":...}`. Convert vectors to arrays and objects to fields; other types stringify. A returned `false` is a value, not a failed check. For a failed assertion, call `push_error("reason")` and return; runtime and parse errors fail the command with diagnostics on stderr. There is no sandbox or rollback. The timeout defaults to 60 seconds and accepts up to 86,400; use `--render` for GPU resources.
+`eval` runs a GDScript function body, passed as an argument or read from stdin. `self` is a fresh `SceneTree` and `sdk` is preloaded. Use `return`, not `quit` or `sdk.succeed`. The JSON result is `{"ok":true,"value":...}`. Convert vectors to arrays and objects to fields; other types stringify. A returned `false` is a value, not a failed check. For a failed assertion, call `push_error("reason")` and return; runtime and parse errors fail the command with diagnostics on stderr. There is no sandbox or rollback. The timeout defaults to 60 seconds and accepts up to 86,400; `--render` or `--renderer MODE` enables rendering for GPU resources, and the default is headless.
 
 Start the first line of the body at column 1. The body is reindented one level (leading tabs become four spaces), but lines inside triple-quoted strings are kept verbatim, so multiline text is not rewritten; escaped newlines such as `\n` are also safe. Generated `task.gd` starts your body at line 3: subtract 2 from `task.gd` line numbers in diagnostics. `await` works.
 
@@ -122,14 +132,14 @@ For top-level functions, custom classes or a custom exit protocol, use `sclk gui
 ## Capture a frame
 
 ```text
-sclk capture PROJECT OUTPUT.png [--scene res://...] [--steps N]
+sclk capture PROJECT OUTPUT.png [--scene res://...] [--steps N] [--renderer MODE]
 ```
 
 `capture` loads the scene with `change_scene_to_packed`, awaits `scene_changed`, runs `--steps` physics steps (default 5) and saves the root viewport after drawing. It is a single frame, not GUI automation: each capture restarts the scene. For input, waiting, assertions and a screenshot in one process, use `sclk play` or `sclk eval` with `sdk.capture_image`.
 
 `OUTPUT.png` must end with `.png` and name a new file outside the project, with no existing file or symlink, an existing parent directory and no `.` or `..` components. Parent paths that Godot would rewrite, such as `%20`, backslashes on Unix, edge spaces or newlines, are rejected. The CLI writes a private staging file in that parent and publishes with a no-replace hard link only after success, so failures leave no output. Output is `{"ok":true,"scene":...,"output":...,"physics_steps":...,"width":...,"height":...}` with the absolute published path. If `application/run/main_scene` is not configured, the error lists found scenes and tells you to rerun with `--scene`.
 
-`--scene` defaults to the main scene. Rendering is required: on Linux `sclk` uses `xvfb-run` with Mesa software OpenGL, GL Compatibility and dummy audio, so install `xvfb-run`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and keep `TMPDIR` free of spaces. macOS and Windows need a graphical session; on Windows, output paths may use a local drive such as `C:/out/frame.png`. `capture` uses a 60-second timeout.
+`--scene` defaults to the main scene. `capture` renders with `--renderer auto` by default; see [Choose rendering](#choose-rendering) for `auto`, `gpu` and `software`. On Linux the `auto` fallback needs `xvfb-run`, `Xvfb`, `xauth`, Mesa OpenGL (`libgl1-mesa-dri`, `libglx-mesa0`) and a `TMPDIR` free of spaces. macOS and Windows need a graphical session; on Windows, output paths may use a local drive such as `C:/out/frame.png`. `capture` uses a 60-second timeout.
 
 ## Edit and save
 
@@ -156,7 +166,7 @@ Use `PackedScene.GEN_EDIT_STATE_MAIN` when editing to preserve inherited scripts
 
 ## Playtest with input
 
-Use the unedited game from `sclk --help` or a restored copy. Rendering prerequisites are the same as for `capture`. Output paths must be new absolute directories outside the game, under an existing parent without symlinks or `.` and `..` components. The example below uses POSIX shell expansion (`$PWD`) on Unix; on Windows pass local drive paths such as `C:/work/right` with forward slashes, not POSIX shell expansion or UNC paths.
+Use the unedited game from `sclk --help` or a restored copy. `play` renders with `--renderer auto` by default and accepts `auto`, `gpu` or `software`; rendering prerequisites are the same as for `capture`. Output paths must be new absolute directories outside the game, under an existing parent without symlinks or `.` and `..` components. The example below uses POSIX shell expansion (`$PWD`) on Unix; on Windows pass local drive paths such as `C:/work/right` with forward slashes, not POSIX shell expansion or UNC paths.
 
 ```sh
 sclk capture original play_frame.png --steps 10
@@ -190,7 +200,7 @@ Same-name projects can share Godot's `user://` and shader cache; give parallel L
 
 `sclk snapshot PROJECT DIR` and `sclk restore SNAPSHOT NEW_PROJECT` copy ordinary files, hidden and untracked files, and UID sidecars. They omit `.git` and `.godot`, reject links and special files in the copied tree, and never replace a destination. Use fresh external destinations with existing, symlink-free parents. Staging happens on the destination filesystem and publication does not replace an existing target. Snapshots can contain private files; review before sharing.
 
-`sclk export PROJECT --preset Linux --output DIR` is Linux x86-64 only. Install the matching Godot 4.8 release template and configure a Linux x86-64 preset in `export_presets.cfg` with a separate PCK; export fails if the preset or template is missing. Godot imports and exports a disposable copy with a 120-second engine timeout and never edits the source project. `DIR` must be a new directory outside the project. Output is `{"ok":true,"executable":...,"pck":...}`. Keep `game.x86_64` and `game.pck` together. Launch the result independently to verify startup; export success does not establish game startup or gameplay correctness. Do not put automation scripts under `res://`, even as symlinks.
+`sclk export PROJECT --preset Linux --output DIR` is Linux x86-64 only. Configure a Linux x86-64 preset in `export_presets.cfg` with a separate PCK. Export validates the preset name, Linux platform and x86_64 architecture before looking up a template, and fails if the preset is missing or incompatible. If the preset sets a nonempty `custom_template/release`, its path must resolve to a file, either an absolute path or a path inside the project root (`res://` is also accepted). An invalid custom path fails the export instead of falling back to another template. Only when `custom_template/release` is unset or empty does export check the standard user template at `$XDG_DATA_HOME/godot/export_templates/4.8.stable/linux_release.x86_64` (default `~/.local/share/...`), then the managed cache at `<cache>/scenelark/4.8-stable/linux_release.x86_64`. If none exists, the first export downloads the official Godot 4.8 export templates archive (1.35 GB) and caches only `linux_release.x86_64` after SHA-256 verification. `--offline` or `SCLK_OFFLINE=1` forbids the download and requires a valid existing template; a corrupt cached template fails, so move it aside before reinstalling. Export checks for the Linux executable and separate PCK after the export run. Godot imports and exports a disposable copy with a 120-second engine timeout and never edits the source project. `DIR` must be a new directory outside the project. Output is `{"ok":true,"executable":...,"pck":...}`. Keep `game.x86_64` and `game.pck` together. Launch the result independently to verify startup; export success does not establish game startup or gameplay correctness. Do not put automation scripts under `res://`, even as symlinks.
 
 ## Verify a build
 

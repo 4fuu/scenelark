@@ -1,10 +1,26 @@
-Linux x86-64 only. Prerequisites: install the matching Godot 4.8 release
-template, and configure a Linux x86-64 preset in export_presets.cfg with a
-separate PCK (sclk export fails if the preset or template is missing). Then run:
+Linux x86-64 only. Configure a Linux x86-64 preset in export_presets.cfg with
+a separate PCK. Export validates the preset name, Linux platform and x86_64
+architecture before looking up a template, and fails if the preset is missing
+or incompatible. Then run:
 
   sclk export game --preset Linux --output build
 
+If the preset sets a nonempty custom_template/release, its path must resolve to
+a file: an absolute path or a path inside the project root (res:// is also
+accepted). An invalid custom path fails the export instead of falling back to
+another template. Only when custom_template/release is unset or empty does
+export check the standard user template at
+$XDG_DATA_HOME/godot/export_templates/4.8.stable/linux_release.x86_64
+(default ~/.local/share/...), then the managed cache at
+<cache>/scenelark/4.8-stable/linux_release.x86_64 (cache root: first absolute
+XDG_CACHE_HOME or HOME/.cache). If none exists, the first export downloads the
+official Godot 4.8 export templates archive (1.35 GB) and caches only
+linux_release.x86_64 after SHA-256 verification. --offline or SCLK_OFFLINE=1
+forbids the download and requires a valid existing template; a corrupt cached
+template fails, so move it aside before reinstalling.
+
 Use a new output directory outside the game. Export runs on a disposable copy
-and never edits the source project. Output JSON: {ok, executable, pck}. Keep the
+and never edits the source project; it checks for the Linux executable and
+separate PCK after the export run. Output JSON: {ok, executable, pck}. Keep the
 executable and its PCK together. Launch the result independently to verify
 startup. Do not put automation scripts under res://, even as symlinks.
