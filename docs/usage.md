@@ -33,6 +33,8 @@ The optional [SDK](../sdk/scenelark.gd) lives in a temporary directory for this 
 
 For input, call `press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `release_key(KEY_RIGHT)` on the SDK. Start at `process_frame` or `physics_frame` boundaries. `await sdk.capture_image(self)` waits for drawing and returns an image, or null without rendering. Save persistent results outside the temporary directory and the game. The playtest example expects a fresh absolute directory under an existing parent without symlinks, backslashes or dot components. Same-name projects can share Godot's `user://` and shader cache; give parallel Linux runs separate absolute `XDG_DATA_HOME` directories to isolate them.
 
+On Debian 13, `xvfb-run` can fail with `X11 Display is not available` if `TMPDIR` contains spaces. For `sclk play` or `sclk run --render`, prefix the command with `TMPDIR=/tmp` or choose another writable temporary directory without spaces.
+
 Plain scripts can write one UTF-8 JSON object directly to `SCLK_RESULT`, close the file and call `quit(0)`. Use `{"ok":true}` for success or `{"ok":false,"error":"reason"}` for failure. The CLI sends logs to stderr and one JSON result to stdout. Missing or invalid results, nonzero exits, detected errors and timeouts fail the command. Keep diagnostics enabled and report failures explicitly: log matching can miss suppressed errors or long messages without a backtrace.
 
 The timeout defaults to 60 seconds and accepts positive values up to 86,400. Read arguments after `--` with `OS.get_cmdline_user_args()`. Godot trims whitespace and converts `%20` to spaces. Background jobs are unsupported. A nonblocking directory lock excludes competing Scenelark commands on the same project, including aliases.
