@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo 'Checking Debian build and rendering dependencies'
+missing=()
+for pkg in cargo rustc rustfmt rust-clippy build-essential python3-pil curl unzip xvfb xauth \
+    libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 libxinerama1 libxi6 libxrandr2 libxrender1 libxkbcommon0; do
+    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) != installed ]]; then
+        missing+=("$pkg")
+    fi
+done
+if ((${#missing[@]})); then
+    time sudo apt-get update -qq
+    time sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+fi
+rustc --version
+python3 -c 'import PIL; print("Pillow", PIL.__version__)'
+
+mkdir -p .amp/in/orb-backup
+work=$(mktemp -d "$PWD/.amp/in/orb-backup/setup.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+install_asset() {
+    local archive=$1 member=$2 dest=$3 digest=$4
+    if [[ -x $dest ]] && echo "$digest  $dest" | sha256sum --check --status; then
+        return
+    fi
+    echo "Installing $member from Godot 4.8 stable"
+    curl --compressed -fsSL --retry 3 --max-time 360 -o "$work/archive" \
+        "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_$archive"
+    unzip -p "$work/archive" "$member" > "$work/binary"
+    echo "$digest  $work/binary" | sha256sum --check
+    if [[ $dest == /usr/local/bin/* ]]; then
+        sudo install -m 755 "$work/binary" "$dest"
+    else
+        install -Dm 755 "$work/binary" "$dest"
+    fi
+}
+
+time install_asset linux.x86_64.zip Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot \
+    282e94c68452b889e85f8ce42bc08ddc3bab8fce0633c567ddd4856c02e1942a
+godot --version
+time install_asset export_templates.tpz templates/linux_release.x86_64 \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/4.8.stable/linux_release.x86_64" \
+    b82e14a8372e07ac58abf333459175bbe2c156e2c66258390dcc7adb4900a535
+
+if [[ -f Cargo.lock ]]; then
+    time cargo fetch --locked --target x86_64-unknown-linux-gnu
+fi
