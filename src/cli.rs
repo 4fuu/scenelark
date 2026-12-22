@@ -24,6 +24,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect the selected editor or install the pinned editor
+    #[command(subcommand)]
+    Engine(Engine),
     /// Create a standard project in a new or empty directory
     Init { project: PathBuf },
     /// Copy project files to a new directory without caches or Git data
@@ -46,6 +49,14 @@ pub enum Command {
     },
     /// Run one external SceneTree script against a Godot project
     Run(Run),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Engine {
+    /// Show the editor path selected for runs without downloading anything
+    Status,
+    /// Download and verify Godot 4.8 for Linux x86-64
+    Install,
 }
 
 fn path_value() -> impl TypedValueParser<Value = PathBuf> {

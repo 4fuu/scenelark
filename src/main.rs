@@ -1,5 +1,6 @@
 mod cli;
 mod engine;
+mod installer;
 mod project;
 mod protocol;
 mod supervisor;
@@ -19,6 +20,16 @@ impl From<String> for Failure {
 
 async fn dispatch() -> Result<String, Failure> {
     match cli::parse()? {
+        cli::Command::Engine(action) => {
+            let path = match action {
+                cli::Engine::Install => installer::install()?,
+                cli::Engine::Status => engine::editor()?,
+            };
+            let path = path
+                .to_str()
+                .ok_or_else(|| Failure::Error("editor path is not UTF-8".into()))?;
+            Ok(json!({"ok":true, "path":path}).to_string())
+        }
         cli::Command::Init { project } => workspace::init(&project),
         cli::Command::Snapshot {
             project,
