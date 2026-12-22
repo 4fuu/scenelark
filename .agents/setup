@@ -4,7 +4,7 @@ set -euo pipefail
 echo 'Checking Debian build and rendering dependencies'
 missing=()
 for pkg in cargo rustc rustfmt rust-clippy build-essential python3-pil curl unzip xvfb xauth \
-    libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 libxinerama1 libxi6 libxrandr2 libxrender1 libxkbcommon0; do
+    libfontconfig1 libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxcursor1 libxinerama1 libxi6 libxrandr2 libxrender1 libxkbcommon0; do
     if [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) != installed ]]; then
         missing+=("$pkg")
     fi
