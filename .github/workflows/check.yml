@@ -7,16 +7,30 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     container: debian:13
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
-      - run: apt-get update -qq && apt-get install -y sudo ca-certificates git procps
+      - run: apt-get update -qq && apt-get install -y sudo ca-certificates git procps python3-pip
       - uses: actions/checkout@v4
       - run: .agents/setup
       - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: python3 tests/verify.py
-      - run: cargo build --release --locked
-      - run: tar -czf sclk-linux-x86_64.tar.gz -C target/release sclk
+      - name: Install glibc 2.27 cross-build tools
+        run: |
+          set -euo pipefail
+          python3 -m pip install --break-system-packages --no-cache-dir ziglang==0.13.0
+          cargo install cargo-zigbuild --version 0.21.5 --locked --root /usr/local
+      - name: Build Linux release against glibc 2.27
+        run: cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.27
+      - name: Verify Linux glibc ceiling
+        run: |
+          set -euo pipefail
+          max_glibc=$(readelf --version-info target/x86_64-unknown-linux-gnu/release/sclk |
+            grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "Maximum required glibc: $max_glibc"
+          test -n "$max_glibc"
+          [[ "$(printf '%s\n' GLIBC_2.27 "$max_glibc" | sort -V | tail -1)" == GLIBC_2.27 ]]
+      - run: tar -czf sclk-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-gnu/release sclk
       - run: bash tests/install.sh sclk-linux-x86_64.tar.gz
       - run: bash tests/package.sh sclk-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@v4
@@ -41,14 +55,17 @@ jobs:
 
   windows:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: cargo test --locked
       - run: cargo build --release --locked --target x86_64-pc-windows-msvc
-      - shell: pwsh
+      - name: Package and smoke test Windows binary
+        shell: pwsh
         run: |
           Compress-Archive target/x86_64-pc-windows-msvc/release/sclk.exe sclk-windows-x64.zip
           Expand-Archive sclk-windows-x64.zip "$env:RUNNER_TEMP/package"
+          ./tests/windows.ps1 -Binary "$env:RUNNER_TEMP/package/sclk.exe"
           python tests/smoke-install.py "$env:RUNNER_TEMP/package/sclk.exe"
       - uses: actions/upload-artifact@v4
         with:

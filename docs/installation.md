@@ -1,13 +1,15 @@
 # Installing Scenelark
 
 The executable is `sclk`. The commands below require a [published release](https://github.com/4fuu/scenelark/releases).
-Homebrew and Scoop also need the generated package files merged into `main`
-as described in [Releasing sclk](release.md). Until then, use the source build.
+The release workflow commits the generated Homebrew formula and Scoop manifest
+to `main` before publishing; see [Releasing sclk](release.md).
 
 ## Linux x86-64
 
-Use a recent glibc system (built on Debian 13), `curl`, `tar`, and
-`sha256sum` or `shasum`. Download and inspect the installer, then run it:
+The Linux build targets glibc 2.27, so it runs on distributions with glibc
+2.27 or newer, such as Debian 10 or Ubuntu 18.04. The installer requires
+`curl`, `tar`, and `sha256sum` or `shasum`. Download and inspect the installer,
+then run it:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/4fuu/scenelark/main/scripts/install.sh -o install-sclk.sh
@@ -29,6 +31,9 @@ brew tap 4fuu/scenelark https://github.com/4fuu/scenelark
 brew install 4fuu/scenelark/sclk
 ```
 
+The tap installs `Formula/sclk.rb` from `main`, which the release workflow
+updates to the published archive URL and hash.
+
 ## Windows x64
 
 In PowerShell with Scoop installed:
@@ -37,6 +42,9 @@ In PowerShell with Scoop installed:
 scoop bucket add scenelark https://github.com/4fuu/scenelark
 scoop install scenelark/sclk
 ```
+
+The bucket installs `bucket/sclk.json` from `main`, which the release workflow
+updates to the published archive URL and hash.
 
 ## From source
 

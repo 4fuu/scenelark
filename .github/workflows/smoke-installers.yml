@@ -20,39 +20,62 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            installer: script
+          - os: macos-15
+            installer: homebrew
+          - os: windows-2025
+            installer: scoop
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Linux installer
-        if: runner.os == 'Linux'
+        if: matrix.installer == 'script'
+        shell: bash
         run: |
+          set -euo pipefail
           SCLK_INSTALL_DIR="$RUNNER_TEMP/bin" sh scripts/install.sh "$VERSION"
           python3 tests/smoke-install.py "$RUNNER_TEMP/bin/sclk" "$VERSION"
       - name: Homebrew formula
-        if: runner.os == 'macOS'
+        if: matrix.installer == 'homebrew'
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
-          brew tap 4fuu/scenelark https://github.com/4fuu/scenelark
-          tap=$(brew --repository 4fuu/scenelark)
-          gh release download "v$VERSION" -p sclk.rb --clobber -D "$tap/Formula"
+          set -euo pipefail
+          brew tap 4fuu/scenelark "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           brew install 4fuu/scenelark/sclk
           python3 tests/smoke-install.py "$(brew --prefix)/bin/sclk" "$VERSION"
-      - name: Scoop manifest payload
-        if: runner.os == 'Windows'
+      - name: Install Scoop
+        if: matrix.installer == 'scoop'
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "v$env:VERSION" -p sclk.json
-          $manifest = Get-Content sclk.json -Raw | ConvertFrom-Json
-          if ($manifest.version -ne $env:VERSION) { throw 'Unexpected version' }
-          $asset = $manifest.architecture.'64bit'
-          Invoke-WebRequest $asset.url -OutFile sclk.zip
-          if ((Get-FileHash sclk.zip -Algorithm SHA256).Hash -ne $asset.hash) { throw 'Checksum mismatch' }
-          Expand-Archive sclk.zip package
-          python tests/smoke-install.py "package/$($manifest.bin)" "$env:VERSION"
+          $env:SCOOP = Join-Path $env:RUNNER_TEMP 'scoop'
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
+          & "$env:RUNNER_TEMP\install-scoop.ps1"
+          "SCOOP=$env:SCOOP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$env:SCOOP\shims" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Scoop install
+        if: matrix.installer == 'scoop'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+          $manifest = Get-Content bucket/sclk.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $env:VERSION) {
+            throw "Unexpected manifest version: $($manifest.version)"
+          }
+          scoop --version
+          scoop bucket add scenelark "${{ github.server_url }}/${{ github.repository }}"
+          scoop install scenelark/sclk
+          $binary = Join-Path (scoop prefix sclk) 'sclk.exe'
+          if (-not (Test-Path $binary -PathType Leaf)) {
+            throw "Missing installed binary: $binary"
+          }
+          python tests/smoke-install.py "$binary" "$env:VERSION"

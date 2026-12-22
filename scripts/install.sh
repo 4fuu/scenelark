@@ -4,7 +4,21 @@ set -eu
 fail() { echo "sclk installer: $*" >&2; exit 1; }
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$@"; }
 
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || fail 'requires x86-64 Linux'
+command -v curl >/dev/null 2>&1 || fail 'curl is required'
+command -v tar >/dev/null 2>&1 || fail 'tar is required'
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256() { sha256sum < "$1"; }
+elif command -v shasum >/dev/null 2>&1; then
+    sha256() { shasum -a 256 < "$1"; }
+else
+    fail 'sha256sum or shasum is required'
+fi
+
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64 | Linux-amd64) ;;
+    *) fail 'requires x86-64 Linux' ;;
+esac
+
 releases=https://github.com/4fuu/scenelark/releases
 version=${1:-latest}
 if [ "$version" = latest ]; then
@@ -23,15 +37,11 @@ stage=$(mktemp -d "$dest/.sclk.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 fetch -o "$stage/SHA256SUMS" "$base/SHA256SUMS"
-expected=$(awk -v asset="$asset" '$2 == asset { if (NF != 2 || seen++) exit 1; print $1 }' \
+expected=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { if (NF != 2 || seen++) exit 1; print $1 }' \
     "$stage/SHA256SUMS") || fail 'invalid or duplicate checksum'
 printf '%s\n' "$expected" | grep -Eq '^[a-f0-9]{64}$' || fail "missing or invalid checksum for $asset"
 fetch -o "$stage/archive" "$base/$asset"
-if command -v sha256sum >/dev/null; then
-    actual=$(sha256sum < "$stage/archive")
-else
-    actual=$(shasum -a 256 < "$stage/archive")
-fi
+actual=$(sha256 "$stage/archive")
 [ "${actual%% *}" = "$expected" ] || fail 'checksum mismatch'
 tar -xOzf "$stage/archive" sclk > "$stage/sclk"
 chmod 755 "$stage/sclk"

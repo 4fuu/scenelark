@@ -15,10 +15,35 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - id: version
+        with:
+          fetch-depth: 0
+      - name: Validate release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           version=$(python3 scripts/release.py validate)
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [[ -n "$tags" ]]; then
+            echo "Tag v$version already exists; use a new revision" >&2
+            exit 1
+          fi
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
+          case $status in
+            404) ;;
+            200)
+              echo "Release v$version already exists; use a new revision" >&2
+              exit 1
+              ;;
+            *)
+              echo "Unexpected GitHub API status $status while checking release v$version" >&2
+              exit 1
+              ;;
+          esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   check:
@@ -34,24 +59,88 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - name: Publish the tested archives and generated package definitions
+          fetch-depth: 0
+      - name: Stage tested archives and verify checksums
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir artifacts
           python3 scripts/release.py stage artifacts release
           (cd release && sha256sum -c SHA256SUMS)
           jq -e . release/sclk.json >/dev/null
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Sync package metadata to main and tag the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          actual_sha=$(git rev-parse FETCH_HEAD)
+          if [[ "$actual_sha" != "$GITHUB_SHA" ]]; then
+            echo "main moved from $GITHUB_SHA to $actual_sha during the release" >&2
+            exit 1
+          fi
           tags=$(git ls-remote --tags origin "refs/tags/v$VERSION")
           if [[ -n "$tags" ]]; then
             echo "Tag v$VERSION already exists; use a new revision" >&2
             exit 1
           fi
-          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" \
-            --title "Scenelark $VERSION" --generate-notes
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION")
+          case $status in
+            404) ;;
+            200)
+              echo "Release v$VERSION already exists; use a new revision" >&2
+              exit 1
+              ;;
+            *)
+              echo "Unexpected GitHub API status $status while checking release v$VERSION" >&2
+              exit 1
+              ;;
+          esac
+          cp release/sclk.rb Formula/sclk.rb
+          cp release/sclk.json bucket/sclk.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/sclk.rb bucket/sclk.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Release sclk $VERSION"
+            git push origin HEAD:main
+          fi
+          release_sha=$(git rev-parse HEAD)
+          tags=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [[ -n "$tags" ]]; then
+            echo "Tag v$VERSION appeared while preparing the release" >&2
+            exit 1
+          fi
+          git tag "v$VERSION" "$release_sha"
+          git push origin "refs/tags/v$VERSION"
+          echo "Tagged v$VERSION at $release_sha"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION")
+          case $status in
+            404) ;;
+            200)
+              echo "Release v$VERSION already exists; refusing to overwrite it" >&2
+              exit 1
+              ;;
+            *)
+              echo "Unexpected GitHub API status $status while checking release v$VERSION" >&2
+              exit 1
+              ;;
+          esac
+          gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Scenelark $VERSION" --generate-notes
 
   smoke:
     needs: [validate, publish]
