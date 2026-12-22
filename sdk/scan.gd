@@ -51,7 +51,7 @@ static func missing_main_scene_error(limit: int = MAX_HINT_SCENES) -> String:
 	var scenes := find_scenes(limit)
 	var message := "application/run/main_scene is not configured"
 	if scenes.is_empty():
-		message += "; no .tscn or .scn files found under res://; create a scene or see sclk guide edit"
+		message += "; no .tscn or .scn files found under res://; see sclk guide edit to create the first scene"
 	elif scenes.size() == 1:
 		message += "; rerun with --scene " + scenes[0]
 	else:

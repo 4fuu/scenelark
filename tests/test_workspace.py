@@ -65,7 +65,9 @@ class WorkspaceTests(unittest.TestCase):
         self.game.mkdir()
         self.cli("run", self.game, ROOT / "examples/create.gd")
         (self.game / "other.gd").write_text("extends Node\n")
-        (self.game / "export_presets.cfg").write_text(check_export.LINUX_PRESET)
+        guide = subprocess.check_output([SCLK, "guide", "export"], text=True)
+        preset = guide[guide.index("[preset.0]"):].split("\n\n", 1)[0]
+        (self.game / "export_presets.cfg").write_text(preset + "\n")
 
         def source():
             return {p.name: p.read_bytes() for p in self.game.iterdir()}

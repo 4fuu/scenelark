@@ -1,4 +1,5 @@
-Start from the unedited game in sclk --help (or the restored original).
+Use the restored original directory from sclk --help. The edited game starts
+at x=137 instead of x=100.
 play renders with --renderer auto by default; --renderer auto|gpu|software
 selects a mode. auto prefers a native context (including native software) and
 on Linux falls back to Xvfb + Mesa software when there is no display or native
@@ -18,11 +19,11 @@ This example assumes the demo layout. On Windows use local drive paths for
 output arguments, for example:
   sclk play original playtest.gd -- C:/work/right right
 capture restarts the scene; for input, waiting, state assertions and a
-screenshot in one process use play or eval. root.add_child(scene) does not set
+screenshot in one process use play or eval --render. root.add_child(scene) does not set
 current_scene; prefer change_scene_to_packed, check the returned Error, then
 await scene_changed:
 
-sclk eval game <<'GD'
+sclk eval original --render <<'GD'
 var err = change_scene_to_packed(sdk.load_runtime_scene("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))
@@ -32,8 +33,12 @@ var player = current_scene.get_node("Player")
 sdk.press_key(KEY_RIGHT)
 await sdk.wait_physics_steps(self, 30)
 sdk.release_key(KEY_RIGHT)
+var image = await sdk.capture_image(self)
+if image == null:
+    push_error("Could not capture the viewport")
+    return
 var methods = player.get_script().get_script_method_list().map(func(m): return String(m.name))
-return {"scene": String(current_scene.name), "methods": methods, "x": player.position.x}
+return {"scene": String(current_scene.name), "methods": methods, "x": player.position.x, "width": image.get_width()}
 GD
 
 For other games replace the scene and node paths. Call a script method on the
@@ -46,7 +51,7 @@ move the OS cursor. For an ordinary root-canvas button, if the root viewport is
 scaled (for example stretch mode viewport), convert its logical center with
 root.get_final_transform() * button.get_global_rect().get_center() before
 clicking. For example a 320x200 logical viewport in a 640x400 window maps
-center (210, 140) to window position (420, 280). Use
-await sdk.capture_image(self) after input and check both state and pixels. Hold
-and release every key you press. sclk inspect game --runtime reports live state
+center (210, 140) to window position (420, 280). Check both state and pixels.
+Headless eval returns null from sdk.capture_image. Release every key you press.
+sclk inspect original --runtime reports live state
 without writing a script.

@@ -404,11 +404,11 @@ class AgentCliTests(unittest.TestCase):
         self.assertNotIn("Godot Engine", result.stdout)
         return result.stdout
 
-    def extract_heredoc(self, text, command_line):
-        lines = text.splitlines()
-        start = lines.index(command_line) + 1
-        end = lines.index("GD", start)
-        return "\n".join(lines[start:end]) + "\n"
+    def guide_eval(self, topic, index=0, *, cwd=None, binary=None, ok=True):
+        guide = self.text("guide", topic, cwd=cwd, binary=binary)
+        examples = re.findall(r"^sclk (eval [^\n]+) <<'GD'\n(.*?)^GD$", guide, re.M | re.S)
+        command, body = examples[index]
+        return self.cli(*command.split(), input=body, cwd=cwd, binary=binary, ok=ok)
 
     def test_help_guides_and_examples_are_self_contained(self):
         help_text = self.text("--help")
@@ -447,7 +447,7 @@ class AgentCliTests(unittest.TestCase):
             self.assertFalse(output.lstrip().startswith("{"), topic)
 
         inspect_guide = self.text("guide", "inspect")
-        for needle in ("'.' is the scene root", "--search", "constructor", "512"):
+        for needle in ("'.' is the scene root", "--search", "constructor", "autoloads", "512"):
             self.assertIn(needle, inspect_guide)
         api_guide = self.text("guide", "api")
         for needle in (
@@ -505,6 +505,20 @@ class AgentCliTests(unittest.TestCase):
             (ROOT / "examples" / "playtest.gd").read_text(encoding="utf-8").rstrip(),
         )
         self.assertIn('"Main/Player"', playtest)
+
+    def test_first_scene_from_init_guide(self):
+        self.assertIn("sclk guide edit", self.text("init", "--help"))
+        self.cli("init", "game")
+        missing, _ = self.cli("inspect", "game", ok=False)
+        self.assertIn("sclk guide edit", missing["error"])
+        self.guide_eval("edit")
+        scene, _ = self.cli("inspect", "game")
+        self.assertEqual(scene["scene"], "res://main.tscn")
+        self.assertEqual(scene["nodes"][0]["name"], "Main")
+        self.guide_eval("edit", 1)
+        self.guide_eval("edit", ok=False)
+        score, _ = self.cli("inspect", "game", "--node", "Score")
+        self.assertEqual(score["properties"]["text"], "Score: 0")
 
     def test_binary_only_offline_start_workflow(self):
         binary = self.root / "bin" / "sclk"
@@ -576,24 +590,15 @@ class AgentCliTests(unittest.TestCase):
         )
         self.assertTrue(probe["exists"])
 
-        edit_guide = self.run_raw(["guide", "edit"], cwd=work, binary=binary)
-        self.assertEqual(edit_guide.returncode, 0)
-        edit_snippet = self.extract_heredoc(edit_guide.stdout, "sclk eval game <<'GD'")
-        edit_result, _ = self.cli(
-            "eval", "original", input=edit_snippet, cwd=work, binary=binary
-        )
+        edit_result, _ = self.guide_eval("edit", 1, cwd=work, binary=binary)
         self.assertEqual(edit_result["value"], "OK")
         score, _ = self.cli(
-            "inspect", "original", "--node", "Score", cwd=work, binary=binary
+            "inspect", "game", "--node", "Score", cwd=work, binary=binary
         )
         self.assertEqual(score["properties"]["text"], "Score: 0")
 
-        play_guide = self.run_raw(["guide", "play"], cwd=work, binary=binary)
-        self.assertEqual(play_guide.returncode, 0)
-        play_snippet = self.extract_heredoc(play_guide.stdout, "sclk eval game <<'GD'")
-        play_result, _ = self.cli(
-            "eval", "original", input=play_snippet, cwd=work, binary=binary
-        )
+        play_result, _ = self.guide_eval("play", cwd=work, binary=binary)
+        self.assertEqual(play_result["value"]["width"], 640)
         self.assertEqual(play_result["value"]["scene"], "Main")
         self.assertIn("_ready", play_result["value"]["methods"])
         self.assertEqual(play_result["value"]["x"], 160.0)
@@ -1253,7 +1258,7 @@ return [current_scene.position.x, current_scene.position.y]
         )
         self.assertEqual(deep_eval["value"], [1.0, 0.0])
 
-        demo = self.root / "demo"
+        demo = self.root / "original"
         demo.mkdir()
         self.cli("run", demo, ROOT / "examples" / "create.gd")
         add_shared_item_to_demo(demo)
@@ -1275,9 +1280,7 @@ return [current_scene.position.x, current_scene.position.y]
         self.assertIn("SHARED true", played_result.stderr)
         self.assertNotIn("SHARED false", played_result.stderr)
 
-        guide_play = self.run_raw(["guide", "play"]).stdout
-        snippet = self.extract_heredoc(guide_play, "sclk eval game <<'GD'")
-        guided, guided_result = self.cli("eval", demo, input=snippet)
+        guided, guided_result = self.guide_eval("play")
         self.assertEqual(guided["value"]["x"], 160.0)
         self.assertIn("SHARED true", guided_result.stderr)
 

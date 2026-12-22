@@ -1,7 +1,30 @@
-Close the editor and snapshot first: sclk snapshot game backup
-Use sclk inspect game to find node paths (Player or Main/Player both work).
-Use sclk api --project game for project script members. Pass --scene res://other.tscn
-if needed. Use a fresh name for each new child. Example for the bundled demo:
+Close the editor and snapshot existing projects first: sclk snapshot game backup
+
+First scene: run sclk init game only if the project does not exist yet.
+In a project with no scenes, create main.tscn and set it as the main scene:
+
+sclk eval game <<'GD'
+var path = "res://main.tscn"
+if FileAccess.file_exists(path):
+    push_error("Refusing to overwrite " + path)
+    return
+var scene = Node2D.new()
+scene.name = "Main"
+var err = sdk.save_scene(scene, path)
+scene.free()
+if err == OK:
+    ProjectSettings.set_setting("application/run/main_scene", path)
+    err = ProjectSettings.save()
+if err != OK:
+    push_error(error_string(err))
+return error_string(err)
+GD
+sclk inspect game
+
+Existing scene: find node paths with sclk inspect game or, for another scene,
+sclk inspect game --scene res://other.tscn. Use sclk api --project game player.gd
+for script members. Use a fresh name for each new child. To add a label to
+main.tscn in the demo or the project above:
 
 sclk eval game <<'GD'
 var scene = sdk.load_scene("res://main.tscn").instantiate(PackedScene.GEN_EDIT_STATE_MAIN)

@@ -142,7 +142,7 @@ pub enum Command {
     },
     /// Create a standard project in a new or empty directory
     #[command(
-        after_help = "Writes project.godot only; it does not create a main scene.\nAdd scenes and scripts, or use sclk example create for a complete game."
+        after_help = "Writes project.godot only. See sclk guide edit to create the first scene.\nFor the complete demo, skip init: sclk example create requires an empty directory."
     )]
     Init {
         /// New or empty directory for project.godot

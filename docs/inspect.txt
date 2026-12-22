@@ -19,9 +19,10 @@ rejected. If application/run/main_scene is not configured, the error lists found
 scenes and tells you to rerun with --scene. A missing node error suggests
 --search NAME.
 
-Off-tree mode (default) instantiates the scene without adding it to the tree, so
-_ready and gameplay do not run. Instantiation still runs constructors, _init and
-property getters/setters, so it is not guaranteed side-effect-free or read-only.
+Snapshot trusted projects before inspecting them: sclk snapshot game backup.
+Off-tree mode (default) skips the inspected scene's _ready and physics callbacks.
+Project autoloads can still run _ready. Script initialization, constructors,
+_init and property getters/setters can also run and write files.
 Runtime mode uses change_scene_to_packed, awaits scene_changed and loads with
 Godot's native cache semantics, so _ready changes, current_scene, runtime
 children and shared resources match a direct game run. Off-tree saved mode uses

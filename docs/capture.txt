@@ -18,7 +18,8 @@ semantics (shared resources match a direct game run) and awaits scene_changed,
 then runs --steps physics steps (default 5) and captures the root viewport after
 drawing. It is a single frame, not GUI automation; each capture restarts the
 scene. For input, waiting, assertions and a screenshot in one process use
-sclk play or sclk eval with sdk.capture_image.
+sclk play or sclk eval --render with await sdk.capture_image(self). Check for
+null before reading pixels; headless eval cannot capture a frame.
 
 OUTPUT must end with .png, name a new file (no existing file or symlink), have an
 existing parent directory, contain no '.' or '..' components, and resolve outside

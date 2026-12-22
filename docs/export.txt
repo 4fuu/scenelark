@@ -1,7 +1,18 @@
-Linux x86-64 only. Configure a Linux x86-64 preset in export_presets.cfg with
-a separate PCK. Export validates the preset name, Linux platform and x86_64
-architecture before looking up a template, and fails if the preset is missing
-or incompatible. Then run:
+Linux x86-64 only. If game/export_presets.cfg does not exist, create it with:
+
+[preset.0]
+name="Linux"
+platform="Linux"
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+[preset.0.options]
+binary_format/architecture="x86_64"
+binary_format/embed_pck=false
+
+For an existing file, use the name of a Linux x86-64 preset with a separate PCK.
+Export checks the preset name, platform and architecture before template lookup.
+Run from the parent of game:
 
   sclk export game --preset Linux --output build
 

@@ -38,7 +38,7 @@ The cache root is the first nonempty absolute `XDG_CACHE_HOME`, then on Windows 
 sclk inspect PROJECT [--scene res://...] [--node PATH] [--search QUERY] [--runtime]
 ```
 
-By default `inspect` loads the saved scene, defaulting to `application/run/main_scene`, and instantiates it off-tree. It does not add the scene to the tree, so `_ready`, physics and gameplay do not run. Instantiation and property reads still execute constructors, `_init`, property getters and setters, project autoloads and script static initialization, so off-tree mode is not guaranteed to be side-effect-free or read-only. Run `sclk import` before inspecting scenes with imported assets.
+By default `inspect` instantiates the saved scene from `application/run/main_scene` off-tree. This skips the inspected scene's `_ready` and physics callbacks. Project autoloads can still run `_ready`, and constructors, `_init`, property getters and setters and static initialization can write files. Snapshot before inspecting. Run `sclk import` before inspecting scenes with imported assets.
 
 `--runtime` loads the scene with `change_scene_to_packed` and awaits `scene_changed`, so `_ready` changes, `current_scene` and runtime children are visible after `_ready`. Use it to observe live scene state without writing a script; use `sclk eval` or `play` when you also need input, simulation or assertions.
 
@@ -135,7 +135,7 @@ For top-level functions, custom classes or a custom exit protocol, use `sclk gui
 sclk capture PROJECT OUTPUT.png [--scene res://...] [--steps N] [--renderer MODE]
 ```
 
-`capture` loads the scene with `change_scene_to_packed`, awaits `scene_changed`, runs `--steps` physics steps (default 5) and saves the root viewport after drawing. It is a single frame, not GUI automation: each capture restarts the scene. For input, waiting, assertions and a screenshot in one process, use `sclk play` or `sclk eval` with `sdk.capture_image`.
+`capture` loads the scene with `change_scene_to_packed`, awaits `scene_changed`, runs `--steps` physics steps (default 5) and saves the root viewport after drawing. Each capture restarts the scene. For input, waiting, assertions and a screenshot in one process, use `sclk play` or `sclk eval --render` with `await sdk.capture_image(self)`. Check for `null` before reading pixels. Headless eval cannot capture a frame.
 
 `OUTPUT.png` must end with `.png` and name a new file outside the project, with no existing file or symlink, an existing parent directory and no `.` or `..` components. Parent paths that Godot would rewrite, such as `%20`, backslashes on Unix, edge spaces or newlines, are rejected. The CLI writes a private staging file in that parent and publishes with a no-replace hard link only after success, so failures leave no output. Output is `{"ok":true,"scene":...,"output":...,"physics_steps":...,"width":...,"height":...}` with the absolute published path. If `application/run/main_scene` is not configured, the error lists found scenes and tells you to rerun with `--scene`.
 
@@ -143,7 +143,7 @@ sclk capture PROJECT OUTPUT.png [--scene res://...] [--steps N] [--renderer MODE
 
 ## Edit and save
 
-Close the editor and take a snapshot first: `sclk snapshot game backup`. Use `sclk inspect game` to find node paths (`Player` and `Main/Player` both work), `sclk api --project game` for project script members, and `--scene res://other.tscn` for another scene. Use a fresh name for each new child. To edit through the SDK:
+Close the editor and take a snapshot first: `sclk snapshot game backup`. After `sclk init game`, follow `sclk guide edit` to create the first scene. Use `sclk inspect game` to find node paths (`Player` and `Main/Player` both work), `sclk inspect game --scene res://other.tscn` for another scene and `sclk api --project game player.gd` for script members. Use a fresh name for each new child. To edit through the SDK:
 
 ```sh
 sclk eval game <<'GD'
@@ -175,12 +175,12 @@ sclk play original playtest.gd -- "$PWD/right" right
 sclk play original playtest.gd -- "$PWD/idle" idle
 ```
 
-Compare `before.png` and `after.png`. With right input the player moves from x=100 to x=160; idle stays at x=100. The bundled example assumes the demo layout. `capture` restarts the scene; for input, waiting, state assertions and a screenshot in one process use `play` or `eval`.
+Compare `before.png` and `after.png`. With right input the player moves from x=100 to x=160; idle stays at x=100. The bundled example assumes the demo layout. For input and screenshots in one process use `play` or `eval --render` as shown in `sclk guide play`.
 
 For another game, load its scene with Godot's default cached loader, `load(path)` or `ResourceLoader.load(path, "PackedScene")` (not `sdk.load_scene`, which deep-refreshes and is for editing), pass the `PackedScene` to `change_scene_to_packed(packed)`, check the returned `Error`, then `await scene_changed`. Adding a scene with `root.add_child(scene)` does not set `current_scene`. After `scene_changed`, call methods on the live node and use `sdk.press_key(KEY_RIGHT)`, `await sdk.wait_physics_steps(self, 30)` and `sdk.release_key(KEY_RIGHT)`. For UI clicks, `await sdk.click(self, Vector2(80, 40))`. Use `await sdk.capture_image(self)` after input and check both state and pixels. Hold and release every key you press. `sclk inspect game --runtime` reports live state without writing a script.
 
 ```sh
-sclk eval game <<'GD'
+sclk eval original --render <<'GD'
 var err = change_scene_to_packed(load("res://main.tscn"))
 if err != OK:
     push_error(error_string(err))

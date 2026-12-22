@@ -1,10 +1,42 @@
 Scenelark runs native GDScript against a standard Godot 4.8 project. Each
 command starts a fresh process; no plugin, daemon or project dependency remains.
-Trusted projects only: scripts and autoloads run with your permissions. Writes
-are not rolled back, so snapshot before edits. Keep the Godot editor closed.
+Trusted projects only: even default inspect can run autoloads with your
+permissions. Writes are not rolled back. Keep the Godot editor closed.
 Not a GUI controller: Scenelark runs SceneTree scripts headless or with
 --render. --editor --script leaks engine RIDs and is unsupported; diagnostics
 are never filtered.
+
+Try a complete game in a fresh working directory (POSIX shell). The demo
+requires an empty directory, so skip init:
+  mkdir game
+  sclk example create > create.gd
+  sclk run game create.gd
+  sclk inspect game
+  sclk snapshot game backup
+  sclk example edit > edit.gd
+  sclk run game edit.gd
+  sclk inspect game --node Player      # Player or Main/Player both work
+  sclk capture game frame.png          # Linux fallback: xvfb, xauth, Mesa
+  sclk restore backup original         # never overwrites game
+
+Starting from scratch instead? Run sclk init game, then follow sclk guide edit
+to create the first scene.
+
+Existing project? Close other writers and snapshot before running project code:
+  sclk snapshot game backup            # use a new destination
+  sclk import game                     # assets, UIDs and global classes
+  sclk api --project game              # main scene, scenes, autoloads, scripts
+  sclk api --search camera             # installed engine classes (ClassDB)
+  sclk api Node3D --search position    # engine properties, methods, signals
+  sclk api --project game player.gd    # one project script's members
+  sclk inspect game --scene res://world.tscn
+  sclk inspect game --scene res://world.tscn --search Target
+  sclk inspect game --runtime          # load scene, wait _ready, then inspect
+  sclk eval game 'return InputMap.get_actions()'
+
+If a project has no main scene, inspect and capture errors list found scenes and
+tell you to rerun with --scene. If a hierarchy is truncated at 512 nodes, add
+--search NAME (matches name, path, type or script) and then --node PATH.
 
 Engine (Godot 4.8 stable):
   A command that runs a project or script uses a nonempty GODOT_BIN first, then
@@ -30,33 +62,6 @@ Rendering:
   when there is no display or native setup fails. software is Linux only; gpu
   rejects software or an undetermined context. Linux fallback needs xvfb-run,
   Xvfb, xauth and Mesa OpenGL.
-
-Try a complete game in a fresh working directory (POSIX shell):
-  mkdir game
-  sclk example create > create.gd
-  sclk run game create.gd
-  sclk inspect game
-  sclk snapshot game backup
-  sclk example edit > edit.gd
-  sclk run game edit.gd
-  sclk inspect game --node Player      # Player or Main/Player both work
-  sclk capture game frame.png          # Linux fallback: xvfb, xauth, Mesa
-  sclk restore backup original         # never overwrites game
-
-Existing project? Close other writers. Take a snapshot before edits or import.
-  sclk import game                     # assets, UIDs and global classes
-  sclk api --project game              # main scene, scenes, autoloads, scripts
-  sclk api --search camera             # installed engine classes (ClassDB)
-  sclk api Node3D --search position    # engine properties, methods, signals
-  sclk api --project game player.gd    # one project script's members
-  sclk inspect game --scene res://world.tscn
-  sclk inspect game --scene res://world.tscn --search Target
-  sclk inspect game --runtime          # load scene, wait _ready, then inspect
-  sclk eval game 'return InputMap.get_actions()'
-
-If a project has no main scene, inspect and capture errors list found scenes and
-tell you to rerun with --scene. If a hierarchy is truncated at 512 nodes, add
---search NAME (matches name, path, type or script) and then --node PATH.
 
 Focused guides (all built in):
   sclk guide api       # ClassDB metadata vs project scripts
