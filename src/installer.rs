@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -38,23 +38,22 @@ pub fn install() -> Result<PathBuf, String> {
         InstallState::Missing => {}
     }
 
-    let cache_existed = cache.exists();
-    let result = download_and_publish(&path);
-    if result.is_err() {
-        let stop = if cache_existed {
-            Some(cache.as_path())
-        } else {
-            cache.parent()
-        };
-        remove_empty_dirs(path.parent(), stop);
-    }
-    result
+    download_and_publish(&path)
 }
 
-/// Returns the managed editor path when present and valid, `None` when absent, and an error when corrupt.
+/// Returns the managed editor path when present and valid, `None` when absent or unavailable, and an error when corrupt.
 pub fn managed() -> Result<Option<PathBuf>, String> {
-    ensure_supported_platform()?;
-    let path = managed_path()?;
+    if !supported_platform(env::consts::OS, env::consts::ARCH) {
+        return Ok(None);
+    }
+    managed_in(cache_root().ok())
+}
+
+fn managed_in(cache_root: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    let Some(cache_root) = cache_root else {
+        return Ok(None);
+    };
+    let path = managed_path_in(&cache_root);
     match inspect(&path, BINARY_SHA256)? {
         InstallState::Missing => Ok(None),
         InstallState::Valid => Ok(Some(path)),
@@ -65,8 +64,12 @@ pub fn managed() -> Result<Option<PathBuf>, String> {
     }
 }
 
+fn supported_platform(os: &str, arch: &str) -> bool {
+    os == "linux" && arch == "x86_64"
+}
+
 fn ensure_supported_platform() -> Result<(), String> {
-    if env::consts::OS == "linux" && env::consts::ARCH == "x86_64" {
+    if supported_platform(env::consts::OS, env::consts::ARCH) {
         Ok(())
     } else {
         Err(format!(
@@ -102,10 +105,6 @@ fn cache_root_from(
         return Err("cannot locate user cache: HOME must be an absolute path".into());
     }
     Ok(path.join(".cache"))
-}
-
-fn managed_path() -> Result<PathBuf, String> {
-    Ok(managed_path_in(&cache_root()?))
 }
 
 fn managed_path_in(cache_root: &Path) -> PathBuf {
@@ -175,6 +174,7 @@ fn download_and_publish(path: &Path) -> Result<PathBuf, String> {
 fn download(destination: &Path) -> Result<(), String> {
     let status = Command::new("curl")
         .args([
+            "-q",
             "--compressed",
             "-fsSL",
             "--max-time",
@@ -184,6 +184,7 @@ fn download(destination: &Path) -> Result<(), String> {
         .arg(destination)
         .arg(DOWNLOAD_URL)
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .status()
         .map_err(|error| format!("failed to run curl: {error}"))?;
     if !status.success() {
@@ -249,34 +250,9 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file =
         File::open(path).map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in hasher.finalize() {
-        use std::fmt::Write as _;
-        write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    Ok(hex)
-}
-
-fn remove_empty_dirs(mut directory: Option<&Path>, stop_before: Option<&Path>) {
-    while let Some(current) = directory {
-        if Some(current) == stop_before {
-            break;
-        }
-        if fs::remove_dir(current).is_err() {
-            break;
-        }
-        directory = current.parent();
-    }
+    io::copy(&mut file, &mut hasher)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(test)]
@@ -320,6 +296,36 @@ mod tests {
             path,
             PathBuf::from("/cache/scenelark/4.8-stable/Godot_v4.8-stable_linux.x86_64")
         );
+    }
+
+    #[test]
+    fn sha256_file_matches_known_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc");
+        fs::write(&path, b"abc").unwrap();
+        assert_eq!(sha256_file(&path).unwrap(), ABC_SHA256);
+    }
+
+    #[test]
+    fn supported_platform_only_accepts_linux_x86_64() {
+        assert!(supported_platform("linux", "x86_64"));
+        assert!(!supported_platform("linux", "aarch64"));
+        assert!(!supported_platform("macos", "x86_64"));
+    }
+
+    #[test]
+    fn managed_falls_back_to_none_without_cache_or_install() {
+        assert_eq!(managed_in(None).unwrap(), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(managed_in(Some(dir.path().to_path_buf())).unwrap(), None);
+
+        let cache = tempfile::tempdir().unwrap();
+        let path = managed_path_in(cache.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"corrupt").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(managed_in(Some(cache.path().to_path_buf())).is_err());
     }
 
     #[test]
