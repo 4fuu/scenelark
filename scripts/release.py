@@ -56,11 +56,28 @@ def archive_members(path):
         return {member.name.removeprefix("./") for member in archive.getmembers()}
 
 
+def archive_license(path):
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            names = {name.removeprefix("./"): name for name in archive.namelist()}
+            if "LICENSE" not in names:
+                return None
+            return archive.read(names["LICENSE"])
+    with tarfile.open(path, "r:gz") as archive:
+        members = {member.name.removeprefix("./"): member for member in archive.getmembers()}
+        member = members.get("LICENSE")
+        if member is None or not member.isfile():
+            return None
+        stream = archive.extractfile(member)
+        return None if stream is None else stream.read()
+
+
 def stage(version, artifacts, output):
     # Never mix leftover files from an earlier build into a release.
     output.mkdir()
     fields = {"version": version}
     sums = []
+    expected_license = (ROOT / "LICENSE").read_bytes()
     for platform, target, extension in (
         ("linux-x86_64", "x86_64-unknown-linux-gnu", "tar.gz"),
         ("macos-arm64", "aarch64-apple-darwin", "tar.gz"),
@@ -70,10 +87,14 @@ def stage(version, artifacts, output):
         source = artifacts / f"sclk-{platform}" / f"sclk-{platform}.{extension}"
         archive = output / name
         shutil.copyfile(source, archive)
-        expected = {"LICENSE", "sclk.exe" if extension == "zip" else "sclk"}
-        missing = expected - archive_members(archive)
-        if missing:
-            raise SystemExit(f"{name} is missing {', '.join(sorted(missing))}")
+        binary = "sclk.exe" if extension == "zip" else "sclk"
+        if binary not in archive_members(archive):
+            raise SystemExit(f"{name} is missing {binary}")
+        license_bytes = archive_license(archive)
+        if license_bytes is None:
+            raise SystemExit(f"{name} is missing LICENSE")
+        if license_bytes != expected_license:
+            raise SystemExit(f"{name} LICENSE does not match repository LICENSE")
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         sums.append(f"{digest}  {name}\n")
