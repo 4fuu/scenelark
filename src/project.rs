@@ -86,41 +86,59 @@ impl Project {
     }
 
     pub fn scratch(&self) -> Result<TempDir, String> {
-        let mut bases = vec![std::env::temp_dir()];
-        #[cfg(unix)]
-        bases.push(PathBuf::from("/var/tmp"));
-        if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-            if !home.is_empty() {
-                bases.push(PathBuf::from(home));
-            }
-        }
-
-        for base in bases {
-            if base.as_os_str().is_empty() {
-                continue;
-            }
-            let Ok(real_base) = canonicalize(&base) else {
-                continue;
-            };
-            if real_base.to_str().is_none()
-                || !real_base.is_dir()
-                || inside(&real_base, &self.root).unwrap_or(true)
-            {
-                continue;
-            }
-            if has_backslash(&real_base) {
-                return Err("result directory path must not contain a backslash".to_string());
-            }
-            let mut builder = Builder::new();
-            #[cfg(unix)]
-            builder.permissions(fs::Permissions::from_mode(0o700));
-            match builder.prefix("sclk-result-").tempdir_in(&real_base) {
-                Ok(dir) => return Ok(dir),
-                Err(_) => continue,
-            }
-        }
-        Err("cannot create a result directory outside the project".to_string())
+        scratch_in(&self.root, "sclk-result-", "result")
     }
+
+    pub(crate) fn scratch_for(root: &Path, prefix: &str) -> Result<TempDir, String> {
+        scratch_in(root, prefix, "temporary")
+    }
+}
+
+fn scratch_in(project_root: &Path, prefix: &str, label: &str) -> Result<TempDir, String> {
+    let project_root = canonicalize(project_root).map_err(|err| {
+        format!(
+            "project path cannot be resolved: {} ({err})",
+            project_root.display()
+        )
+    })?;
+    let mut bases = vec![std::env::temp_dir()];
+    #[cfg(unix)]
+    bases.push(PathBuf::from("/var/tmp"));
+    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+        if !home.is_empty() {
+            bases.push(PathBuf::from(home));
+        }
+    }
+
+    for base in bases {
+        if base.as_os_str().is_empty() {
+            continue;
+        }
+        let Ok(real_base) = canonicalize(&base) else {
+            continue;
+        };
+        if real_base.to_str().is_none()
+            || !real_base.is_dir()
+            || inside(&real_base, &project_root).unwrap_or(true)
+        {
+            continue;
+        }
+        if has_backslash(&real_base) {
+            return Err(format!(
+                "{label} directory path must not contain a backslash"
+            ));
+        }
+        let mut builder = Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        match builder.prefix(prefix).tempdir_in(&real_base) {
+            Ok(dir) => return Ok(dir),
+            Err(_) => continue,
+        }
+    }
+    Err(format!(
+        "cannot create a {label} directory outside the project"
+    ))
 }
 
 #[cfg(unix)]

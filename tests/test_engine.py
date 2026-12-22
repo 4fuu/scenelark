@@ -1,8 +1,11 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -149,6 +152,167 @@ printf broken > "$2"
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(Path(json.loads(proc.stdout)["path"]), stub)
         self.assertFalse(marker.exists())
+
+    def test_version_probe_avoids_linked_project_tmpdir(self):
+        args = self.project()
+        project = self.root / "project"
+        (project / "project.godot").write_text(
+            'config_version=5\n\n[application]\nconfig/name="Probe"\n', encoding="utf-8"
+        )
+        real_tmp = project / "tmp-real"
+        real_tmp.mkdir()
+        linked_tmp = self.root / "linked-tmp"
+        linked_tmp.symlink_to(real_tmp)
+        log = self.root / "args.log"
+        self.stub(
+            "godot",
+            '''if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s|%s|%s\\n' "$1" "${TMPDIR:-}" "${PWD:-}" >> "$STUB_LOG"
+fi
+if [ "$1" = "--version" ]; then
+  if [ -n "${TMPDIR:-}" ]; then : > "$TMPDIR/probe-write"; fi
+  printf "4.8.stable.official.6b1d9928d\\n"
+  exit 0
+fi
+if [ -n "${SCLK_RESULT:-}" ]; then printf '{"ok":true}' > "$SCLK_RESULT"; fi
+exit 0
+''',
+        )
+        env = {
+            "PATH": str(self.bin_dir),
+            "TMPDIR": str(linked_tmp),
+            "STUB_LOG": str(log),
+            "SCLK_OFFLINE": "1",
+        }
+        proc = self.cli(args, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0].split("|")[0], "--version")
+        fields = lines[0].split("|")
+        project_real = str(project.resolve())
+        for value in fields[1:3]:
+            path = str(Path(value).resolve())
+            self.assertNotEqual(
+                os.path.commonpath([path, project_real]),
+                project_real,
+                f"probe path inside project: {path}",
+            )
+        self.assertEqual(list(real_tmp.iterdir()), [])
+        self.assertEqual(list(project.rglob("sclk-engine-probe-*")), [])
+
+    def test_doctor_uses_system_tmpdir_without_project_scratch(self):
+        system_tmp = self.root / "system-tmp"
+        system_tmp.mkdir()
+        log = self.root / "args.log"
+        self.stub(
+            "godot",
+            '''if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s|%s|%s\\n' "$1" "${TMPDIR:-}" "${PWD:-}" >> "$STUB_LOG"
+fi
+if [ "$1" = "--version" ]; then
+  printf "4.8.stable.official.6b1d9928d\\n"
+  exit 0
+fi
+exit 1
+''',
+        )
+        env = {
+            "PATH": str(self.bin_dir),
+            "TMPDIR": str(system_tmp),
+            "STUB_LOG": str(log),
+        }
+        data = self.doctor(False, env=env)
+        self.assertEqual(data["engine"]["version"], "4.8.stable.official.6b1d9928d")
+        fields = log.read_text(encoding="utf-8").splitlines()[0].split("|")
+        self.assertEqual(fields[0], "--version")
+        system_real = str(system_tmp.resolve())
+        for value in fields[1:3]:
+            path = str(Path(value).resolve())
+            self.assertEqual(os.path.commonpath([path, system_real]), system_real)
+        self.assertEqual(list(system_tmp.iterdir()), [])
+
+    def test_live_probes_avoid_linked_project_tmpdir(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("live Xvfb probe test targets Linux")
+        real = os.environ.get("GODOT_BIN") or shutil.which("godot")
+        if not real:
+            self.skipTest("Godot binary not found")
+        real = shutil.which(real) or real
+        version = subprocess.run(
+            [real, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        found = (version.stdout or version.stderr).strip()
+        if not found.startswith("4.8."):
+            self.skipTest(f"Godot 4.8 required, found {found!r}")
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not found")
+        project = self.root / "project"
+        project.mkdir()
+        (project / "project.godot").write_text(
+            'config_version=5\n\n[application]\nconfig/name="Probe"\n', encoding="utf-8"
+        )
+        real_tmp = project / "tmp-real"
+        real_tmp.mkdir()
+        linked_tmp = self.root / "linked-tmp"
+        linked_tmp.symlink_to(real_tmp)
+        script = self.root / "render.gd"
+        script.write_text(
+            "extends SceneTree\n\n"
+            "func _initialize() -> void:\n"
+            "\tawait process_frame\n"
+            "\tawait RenderingServer.frame_post_draw\n"
+            '\tvar file := FileAccess.open(OS.get_environment("SCLK_RESULT"), FileAccess.WRITE)\n'
+            "\tfile.store_string('{\"ok\":true}')\n"
+            "\tfile.close()\n"
+            "\tquit(0)\n",
+            encoding="utf-8",
+        )
+        log = self.root / "invocations.log"
+        self.stub(
+            "godot",
+            f'''if [ -n "${{STUB_LOG:-}}" ]; then
+  printf 'ARGS=%s|TMPDIR=%s|PWD=%s\\n' "$*" "${{TMPDIR:-}}" "${{PWD:-}}" >> "$STUB_LOG"
+fi
+exec {shlex.quote(real)} "$@"
+''',
+        )
+        env = {
+            "PATH": os.pathsep.join([str(self.bin_dir), os.environ.get("PATH", "")]),
+            "TMPDIR": str(linked_tmp),
+            "STUB_LOG": str(log),
+            "DISPLAY": "",
+            "WAYLAND_DISPLAY": "",
+            "SCLK_OFFLINE": "1",
+        }
+        proc = self.cli(["run", str(project), str(script), "--render"], env=env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIs(json.loads(proc.stdout)["ok"], True)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(lines), 3, lines)
+        self.assertTrue(lines[0].startswith("ARGS=--version|"), lines[0])
+        probe_lines = [line for line in lines if "scenelark-render-probe-" in line]
+        self.assertTrue(probe_lines, lines)
+        project_real = str(project.resolve())
+        for line in [lines[0], *probe_lines]:
+            fields = line.split("|")
+            tmp = str(Path(fields[1].split("=", 1)[1]).resolve())
+            cwd = str(Path(fields[2].split("=", 1)[1]).resolve())
+            for path in (tmp, cwd):
+                self.assertNotEqual(
+                    os.path.commonpath([path, project_real]),
+                    project_real,
+                    f"probe path inside project: {line}",
+                )
+        for line in probe_lines:
+            self.assertNotIn(project_real, line)
+            self.assertNotIn(str(project), line)
+        self.assertEqual(list(real_tmp.iterdir()), [])
+        self.assertEqual(list(project.rglob("sclk-engine-probe-*")), [])
+        self.assertEqual(list(project.rglob("scenelark-render-probe-*")), [])
 
     def test_runtime_probes_path_version_and_runs_compatible_editor(self):
         log = self.root / "args.log"
