@@ -41,10 +41,16 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, OwnedHandle)> {
         .creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP)
         .kill_on_drop(true)
         .spawn()?;
-    if unsafe { AssignProcessToJobObject(raw, child.raw_handle().unwrap()) } == 0 {
+    let pid = child
+        .id()
+        .ok_or_else(|| io::Error::other("spawned child has no process id"))?;
+    let process = child
+        .raw_handle()
+        .ok_or_else(|| io::Error::other("spawned child has no process handle"))?;
+    if unsafe { AssignProcessToJobObject(raw, process) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    resume(child.id().unwrap())?;
+    resume(pid)?;
     Ok((child, job))
 }
 
@@ -74,5 +80,8 @@ fn resume(pid: u32) -> io::Result<()> {
         }
         found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
     }
-    Err(io::Error::last_os_error())
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("suspended thread for process {pid} not found"),
+    ))
 }

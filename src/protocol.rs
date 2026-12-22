@@ -13,7 +13,10 @@ pub fn read_result(path: &Path) -> Result<String, String> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+        options.custom_flags(
+            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT
+                | windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
+        );
     }
     let mut file = options.read(true).open(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
@@ -26,6 +29,16 @@ pub fn read_result(path: &Path) -> Result<String, String> {
     let metadata = file
         .metadata()
         .map_err(|err| format!("cannot read result file: {err}"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err("result file is not a regular file".to_owned());
+        }
+    }
     if !metadata.is_file() {
         return Err("result file is not a regular file".to_owned());
     }
@@ -119,6 +132,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let error = read_result(&dir.path().join("missing.json")).unwrap_err();
         assert!(error.contains("result"), "{error}");
+    }
+
+    #[test]
+    fn rejects_directory_result_file() {
+        let dir = tempdir().unwrap();
+        let error = read_result(dir.path()).unwrap_err();
+        assert!(error.contains("regular file"), "{error}");
     }
 
     #[cfg(unix)]
